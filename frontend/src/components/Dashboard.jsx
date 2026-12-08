@@ -7,7 +7,7 @@ import {
   Database, Globe, Clock, Layers, Filter, CheckCircle2
 } from 'lucide-react';
 
-export default function Dashboard({ telemetryData = [], selectedBuoy, setSelectedBuoy }) {
+export default function Dashboard({ telemetryData = [], selectedBuoy, setSelectedBuoy, telemetryError }) {
   // Argovis Integration States
   const [argoStatus, setArgoStatus] = useState(null);
   const [argoOverview, setArgoOverview] = useState(null);
@@ -47,6 +47,14 @@ export default function Dashboard({ telemetryData = [], selectedBuoy, setSelecte
         const fData = await floatsRes.json();
         if (fData.uniqueFloats && Array.isArray(fData.uniqueFloats)) {
           setArgoFloats(fData.uniqueFloats);
+        }
+        if (fData.success && !fData.isFallback) {
+          setArgoStatus((current) => ({
+            ...current,
+            isAvailable: true,
+            lastChecked: fData.lastChecked,
+            lastSuccessfulSync: fData.lastSuccessfulSync
+          }));
         }
       }
     } catch (err) {
@@ -301,6 +309,11 @@ export default function Dashboard({ telemetryData = [], selectedBuoy, setSelecte
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      {telemetryError && (
+        <div role="status" style={{ color: 'var(--text-secondary)', fontSize: '13px' }}>
+          Live Argovis refresh issue: {telemetryError} Showing saved telemetry where available.
+        </div>
+      )}
       
       {/* ─── Top Ocean Monitoring Banner & Argovis Connection Status ─── */}
       <div style={{

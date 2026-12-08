@@ -1,95 +1,127 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  Radio, Wifi, WifiOff, ShieldCheck, Lock, 
-  Send, AlertTriangle, ArrowRight, CheckCircle2, 
-  Clock, Share2, Smartphone, Cpu, RefreshCw, 
-  MapPin, Battery, Signal, Eye, ShieldAlert, Layers, Play
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import {
+  Radio, Wifi, WifiOff, Lock, Send, AlertTriangle, CheckCircle2,
+  Clock, Share2, Play, Pause, SkipForward, RotateCcw, Power, Info, ShieldCheck
 } from 'lucide-react';
+import { MESH_LINKS, findMeshRoute, getLinkBetween } from '../utils/meshRouting';
 
-export default function OfflineMeshNetwork({ 
-  isOfflineMode, 
-  onToggleOfflineMode, 
-  userLocation, 
-  activeSOSList 
+const INITIAL_PEERS = [
+  {
+    id: 'NODE-LOCAL-01',
+    shortLabel: 'YOUR PHONE',
+    subLabel: 'Origin (BLE / UHF)',
+    icon: '📱',
+    name: 'Your Device (Local Node)',
+    type: 'ORIGIN_NODE',
+    x: 95,
+    y: 180,
+    distanceMeters: 0,
+    rssiDbm: -32,
+    batteryPercent: 84,
+    protocol: 'BLE 5.3 & Wi-Fi Direct',
+    bufferCount: 0,
+    online: true,
+    roleDescription: 'Encrypts your SOS with AES-GCM-256 and broadcasts to nearby devices.'
+  },
+  {
+    id: 'PEER-PHONE-19',
+    shortLabel: 'Peer #19 (75m)',
+    subLabel: 'Citizen Phone',
+    icon: '📲',
+    name: 'Citizen Mobile (Peer #19)',
+    type: 'CITIZEN_PHONE',
+    x: 265,
+    y: 105,
+    distanceMeters: 75,
+    rssiDbm: -68,
+    batteryPercent: 62,
+    protocol: 'BLE 5.3 (2.4 GHz)',
+    bufferCount: 0,
+    online: true,
+    roleDescription: 'Nearby citizen phone acting as a silent, encrypted relay hop.'
+  },
+  {
+    id: 'PEER-DRONE-02',
+    shortLabel: 'Drone Sky-2',
+    subLabel: 'Wi-Fi Direct (190m)',
+    icon: '🛸',
+    name: 'NDRF Mesh Drone Sky-2',
+    type: 'DRONE_RELAY',
+    x: 445,
+    y: 105,
+    distanceMeters: 190,
+    rssiDbm: -74,
+    batteryPercent: 88,
+    protocol: 'Wi-Fi Direct 802.11ax (5.8 GHz)',
+    bufferCount: 0,
+    online: true,
+    roleDescription: 'High-altitude airborne relay bridging ground phones to the Coast Guard.'
+  },
+  {
+    id: 'PEER-BUOY-01',
+    shortLabel: 'Buoy FC-PAC-01',
+    subLabel: 'UHF Backup (380m)',
+    icon: '⚓',
+    name: 'FloatChat Ocean Buoy FC-PAC-01',
+    type: 'OCEAN_BUOY',
+    x: 360,
+    y: 270,
+    distanceMeters: 380,
+    rssiDbm: -84,
+    batteryPercent: 94,
+    protocol: 'Long-Range UHF Radio',
+    bufferCount: 0,
+    online: true,
+    roleDescription: 'Solar-powered ocean buoy that acts as an automatic backup relay.'
+  },
+  {
+    id: 'GATEWAY-SAT-01',
+    shortLabel: 'STARLINK GATEWAY',
+    subLabel: 'Coast Guard Base',
+    icon: '🛰️',
+    name: 'Coast Guard Starlink Gateway',
+    type: 'RESCUE_GATEWAY',
+    x: 610,
+    y: 180,
+    distanceMeters: 1200,
+    rssiDbm: -90,
+    batteryPercent: 100,
+    protocol: 'Starlink Satellite Uplink',
+    bufferCount: 0,
+    online: true,
+    roleDescription: 'Online rescue headquarters. Decrypts alerts and sends back a signed receipt.'
+  }
+];
+
+const HOW_IT_WORKS_STEPS = [
+  {
+    step: '1',
+    title: 'Seal & ID',
+    desc: 'Your phone encrypts the alert (AES-GCM-256) and stamps a unique Packet ID + TTL so it cannot loop forever.'
+  },
+  {
+    step: '2',
+    title: 'Multi-Hop Relay',
+    desc: 'Without cell towers, nearby phones, drones, and ocean buoys pass the encrypted packet hop-by-hop.'
+  },
+  {
+    step: '3',
+    title: 'Auto-Reroute & Buffer',
+    desc: 'If a relay goes down, the mesh picks another path. If no path exists, the node stores it until a link returns.'
+  },
+  {
+    step: '4',
+    title: 'Signed Receipt (ACK)',
+    desc: 'Once the Starlink Gateway receives the alert, it sends a cryptographic ACK back down the chain.'
+  }
+];
+
+export default function OfflineMeshNetwork({
+  isOfflineMode,
+  onToggleOfflineMode,
+  userLocation
 }) {
-  const [meshPeers, setMeshPeers] = useState([
-    {
-      id: 'NODE-LOCAL-01',
-      name: 'Your Device (Local Node)',
-      type: 'ORIGIN_NODE',
-      lat: 13.052,
-      lng: 80.235,
-      x: 100,
-      y: 180,
-      distanceMeters: 0,
-      rssiDbm: -32,
-      batteryPercent: 84,
-      protocol: 'BLE 5.3 & Wi-Fi Direct',
-      bufferCount: 0,
-      status: 'TRANSMITTING'
-    },
-    {
-      id: 'PEER-PHONE-19',
-      name: 'Citizen Mobile (Samsung S24 - Peer #19)',
-      type: 'CITIZEN_PHONE',
-      lat: 13.056,
-      lng: 80.231,
-      x: 270,
-      y: 120,
-      distanceMeters: 75,
-      rssiDbm: -68,
-      batteryPercent: 62,
-      protocol: 'BLE 5.3 (2.4 GHz)',
-      bufferCount: 1,
-      status: 'LINKED_RELAY'
-    },
-    {
-      id: 'PEER-DRONE-02',
-      name: 'NDRF Autonomous Mesh Drone Sky-2',
-      type: 'DRONE_RELAY',
-      lat: 13.064,
-      lng: 80.222,
-      x: 440,
-      y: 180,
-      distanceMeters: 190,
-      rssiDbm: -74,
-      batteryPercent: 88,
-      protocol: 'Wi-Fi Direct 802.11ax (5.8 GHz)',
-      bufferCount: 1,
-      status: 'LINKED_RELAY'
-    },
-    {
-      id: 'PEER-BUOY-01',
-      name: 'FloatChat Deep-Shift Buoy Relay FC-PAC-01',
-      type: 'OCEAN_BUOY',
-      lat: 13.072,
-      lng: 80.245,
-      x: 440,
-      y: 290,
-      distanceMeters: 380,
-      rssiDbm: -86,
-      batteryPercent: 94,
-      protocol: 'Long-Range UHF Radio',
-      bufferCount: 0,
-      status: 'STANDBY_RELAY'
-    },
-    {
-      id: 'GATEWAY-SAT-01',
-      name: 'Coast Guard Starlink Gateway Base',
-      type: 'RESCUE_GATEWAY',
-      lat: 13.085,
-      lng: 80.195,
-      x: 610,
-      y: 120,
-      distanceMeters: 1200,
-      rssiDbm: -92,
-      batteryPercent: 100,
-      protocol: 'Starlink Low-Earth Satellite Uplink',
-      bufferCount: 2,
-      status: 'GATEWAY_ONLINE'
-    }
-  ]);
-
+  const [meshPeers, setMeshPeers] = useState(INITIAL_PEERS);
   const [meshMessages, setMeshMessages] = useState([
     {
       id: 'PKT-9921',
@@ -99,704 +131,944 @@ export default function OfflineMeshNetwork({
       timestamp: new Date(Date.now() - 14 * 60000).toISOString(),
       status: 'ACKNOWLEDGED',
       hops: 3,
-      ttl: 3,
-      encryptedPayload: '0x8f4c91a02d8471b0ecf798a3...',
-      decryptedText: 'Water at 1.4m on Marina Colony 1st floor. 2 Adults, 2 Children, 1 Elderly diabetic trapped. Immediate boat rescue needed.',
-      coordinates: { lat: 13.042, lng: 80.231 },
+      ttl: 6,
+      decryptedText: 'Water at 1.4m on Marina Colony 1st floor. 2 Adults, 2 Children trapped. Immediate boat rescue needed.',
       hopTrail: [
-        'Local Phone (BLE 5.3)',
-        'Citizen Mobile #19 (BLE)',
-        'NDRF Mesh Drone Sky-2 (Wi-Fi Direct)',
-        'Coast Guard Starlink Gateway (Delivered & Signed ACK)'
+        'Your Device (Local Node)',
+        'Citizen Mobile (Peer #19)',
+        'NDRF Mesh Drone Sky-2',
+        'Coast Guard Starlink Gateway'
       ],
-      ackSignature: 'SIG-RSA4096-GATEWAY-CG-7721'
-    },
-    {
-      id: 'PKT-9922',
-      senderName: 'Volunteer SAR Scout #4',
-      senderNodeId: 'PEER-PHONE-19',
-      type: 'HAZARD_PING',
-      timestamp: new Date(Date.now() - 5 * 60000).toISOString(),
-      status: 'RELAYED',
-      hops: 2,
-      ttl: 4,
-      encryptedPayload: '0x3a4b99812e4f0122cd...',
-      decryptedText: 'Old Fort Bridge impassable! Flood water 2.1m with strong river current. Direct all evacuees to North Ridge flyover.',
-      coordinates: { lat: 13.058, lng: 80.228 },
-      hopTrail: [
-        'Volunteer Phone #4',
-        'Citizen Mobile #19 (BLE Relay)',
-        'NDRF Mesh Drone Sky-2 (Transmitting to Gateway...)'
-      ],
-      ackSignature: null
+      ackSignature: 'ACK-CG-7721'
     }
   ]);
 
   const [inputMsg, setInputMsg] = useState('');
   const [msgType, setMsgType] = useState('EMERGENCY_SOS');
-  const [isBroadcasting, setIsBroadcasting] = useState(false);
-  const [selectedNode, setSelectedNode] = useState(meshPeers[0]);
-  const [seenPacketIds, setSeenPacketIds] = useState(new Set(['PKT-9921', 'PKT-9922']));
+  const [selectedNodeId, setSelectedNodeId] = useState('NODE-LOCAL-01');
+  const [seenPacketIds, setSeenPacketIds] = useState(() => new Set(['PKT-9921']));
+  const [speedMs, setSpeedMs] = useState(1400);
+  const [isPaused, setIsPaused] = useState(false);
 
-  // Active in-flight packet state machine for VISUAL HOPPING
-  const [activeHopState, setActiveHopState] = useState({
-    isActive: false,
+  // Simulation state machine
+  const [simState, setSimState] = useState({
+    phase: 'IDLE', // IDLE | HOPPING | DELIVERED | ACK_RETURNING | BUFFERED
     packetId: null,
-    packetLabel: '',
-    currentHop: 0, // 0: Local Phone -> 1: Peer 19 -> 2: Drone -> 3: Gateway -> 4: ACK Returning
-    packetX: 100,
-    packetY: 180,
-    stageDescription: 'Mesh Ready. No in-flight packet.',
-    isAckReturning: false
+    packetPreview: '',
+    route: [],
+    stepIndex: 0,
+    isAck: false,
+    bufferedAtNodeId: null,
+    explanation: 'Mesh Ready. Pick a scenario below or send a message to watch how packets travel without cell towers.'
   });
 
   const [liveRelayLogs, setLiveRelayLogs] = useState([
-    { time: '15:28:10.120', text: 'BLE 5.3 mesh scanner initialized. 4 participating nodes in radio range.' },
-    { time: '15:28:12.450', text: 'Packet PKT-9921 arrived at Coast Guard Gateway. Decrypted AES-GCM-256 payload.' },
-    { time: '15:28:13.800', text: 'Gateway issued signed ACK: SIG-RSA4096-GATEWAY-CG-7721' }
+    { time: new Date().toTimeString().split(' ')[0], text: 'Mesh scanner ready. 5 nodes initialized (4 relays + 1 gateway).' }
   ]);
 
   const broadcastChannelRef = useRef(null);
+  const peersRef = useRef(meshPeers);
+  peersRef.current = meshPeers;
 
-  // Setup Web BroadcastChannel for Multi-Tab P2P Sync
+  const selectedNode = useMemo(
+    () => meshPeers.find((p) => p.id === selectedNodeId) || meshPeers[0],
+    [meshPeers, selectedNodeId]
+  );
+
+  const currentRoutePreview = useMemo(
+    () => findMeshRoute(meshPeers, MESH_LINKS, 'NODE-LOCAL-01', 'GATEWAY-SAT-01'),
+    [meshPeers]
+  );
+
+  const addRelayLog = useCallback((text) => {
+    const now = new Date();
+    const timeStr = `${now.toTimeString().split(' ')[0]}.${String(now.getMilliseconds()).padStart(3, '0')}`;
+    setLiveRelayLogs((prev) => [{ time: timeStr, text }, ...prev.slice(0, 18)]);
+  }, []);
+
+  const handleIncomingMeshPacket = useCallback((packet) => {
+    setSeenPacketIds((prev) => {
+      if (prev.has(packet.id)) {
+        addRelayLog(`[DEDUP] Duplicate ${packet.id} ignored (prevents infinite loops).`);
+        return prev;
+      }
+      const next = new Set(prev);
+      next.add(packet.id);
+      addRelayLog(`[SYNC] Received ${packet.id} from another browser tab via BroadcastChannel.`);
+      setMeshMessages((msgs) => [packet, ...msgs]);
+      return next;
+    });
+  }, [addRelayLog]);
+
   useEffect(() => {
     try {
       if ('BroadcastChannel' in window) {
         broadcastChannelRef.current = new BroadcastChannel('floatchat_mesh_p2p_channel');
         broadcastChannelRef.current.onmessage = (event) => {
-          const packet = event.data;
-          if (packet && packet.id) {
-            handleIncomingMeshPacket(packet);
-          }
+          if (event.data?.id) handleIncomingMeshPacket(event.data);
         };
       }
-    } catch (e) {
-      console.warn('BroadcastChannel not supported in this environment:', e);
+    } catch {
+      // BroadcastChannel unavailable
     }
-
     return () => {
-      if (broadcastChannelRef.current) {
-        broadcastChannelRef.current.close();
+      if (broadcastChannelRef.current) broadcastChannelRef.current.close();
+    };
+  }, [handleIncomingMeshPacket]);
+
+  // Start a simulation for a packet ID
+  const startSimulation = useCallback((packetId, previewText) => {
+    const routeResult = findMeshRoute(peersRef.current, MESH_LINKS, 'NODE-LOCAL-01', 'GATEWAY-SAT-01');
+    const peerMap = new Map(peersRef.current.map((p) => [p.id, p]));
+
+    setIsPaused(false);
+    addRelayLog(`[START] ${packetId} encrypted (AES-GCM-256). Scanning for path to Gateway...`);
+
+    if (routeResult.reachable) {
+      const names = routeResult.path.map((id) => peerMap.get(id)?.shortLabel || id).join(' → ');
+      addRelayLog(`[ROUTE] Path found: ${names}`);
+      setSimState({
+        phase: 'HOPPING',
+        packetId,
+        packetPreview: previewText,
+        route: routeResult.path,
+        stepIndex: 0,
+        isAck: false,
+        bufferedAtNodeId: null,
+        explanation: `Step 1 (Encrypt & Send): Your phone sealed ${packetId} and is transmitting it to ${peerMap.get(routeResult.path[1])?.name || 'next peer'}.`
+      });
+    } else {
+      const partialPath = routeResult.path.length > 0 ? routeResult.path : ['NODE-LOCAL-01'];
+      const furthestId = partialPath[partialPath.length - 1];
+      addRelayLog(`[WARN] No complete path to Gateway. ${packetId} will buffer at ${peerMap.get(furthestId)?.shortLabel || furthestId}.`);
+      setSimState({
+        phase: partialPath.length > 1 ? 'HOPPING' : 'BUFFERED',
+        packetId,
+        packetPreview: previewText,
+        route: partialPath,
+        stepIndex: 0,
+        isAck: false,
+        bufferedAtNodeId: partialPath.length === 1 ? furthestId : null,
+        explanation: partialPath.length > 1
+          ? `Path to Gateway is broken! Forwarding ${packetId} as far as possible before buffering.`
+          : `No relay nodes reachable! ${packetId} is stored safely in Your Phone's buffer until a relay comes online.`
+      });
+      if (partialPath.length === 1) {
+        setMeshPeers((prev) => prev.map((p) => (p.id === furthestId ? { ...p, bufferCount: p.bufferCount + 1 } : p)));
       }
-    };
-  }, []);
-
-  const addRelayLog = (text) => {
-    const timeStr = new Date().toTimeString().split(' ')[0] + '.' + String(Date.now() % 1000).padStart(3, '0');
-    setLiveRelayLogs(prev => [{ time: timeStr, text }, ...prev.slice(0, 15)]);
-  };
-
-  // Deduplication & Store-and-Forward packet ingest
-  const handleIncomingMeshPacket = (packet) => {
-    if (seenPacketIds.has(packet.id)) {
-      addRelayLog(`[DEDUP] Duplicate packet ${packet.id} discarded. Loop prevented.`);
-      return;
     }
+  }, [addRelayLog]);
 
-    setSeenPacketIds(prev => new Set(prev).add(packet.id));
-    addRelayLog(`[RELAY] Ingested packet ${packet.id} from peer. TTL: ${packet.ttl}. Forwarding...`);
+  // Advance simulation by one hop
+  const advanceStep = useCallback(() => {
+    setSimState((prev) => {
+      if (prev.phase === 'IDLE' || prev.phase === 'BUFFERED') return prev;
+      const peerMap = new Map(peersRef.current.map((p) => [p.id, p]));
 
-    const updatedPacket = {
-      ...packet,
-      hops: (packet.hops || 1) + 1,
-      status: packet.hops >= 2 ? 'DELIVERED' : 'RELAYED',
-      hopTrail: [...(packet.hopTrail || []), `Peer Relay (${(packet.hops || 1) + 1} Hops)`]
-    };
+      if (prev.phase === 'HOPPING') {
+        const nextIdx = prev.stepIndex + 1;
+        // Check if next node is still online; if it went offline mid-flight, re-route!
+        if (nextIdx < prev.route.length) {
+          const currentId = prev.route[prev.stepIndex];
+          const nextId = prev.route[nextIdx];
+          const nextPeer = peerMap.get(nextId);
 
-    setMeshMessages(prev => [updatedPacket, ...prev]);
+          if (!nextPeer || !nextPeer.online) {
+            const reroute = findMeshRoute(peersRef.current, MESH_LINKS, currentId, 'GATEWAY-SAT-01');
+            if (reroute.reachable) {
+              addRelayLog(`[REROUTE] ${nextId} went offline! Rerouting from ${peerMap.get(currentId)?.shortLabel}.`);
+              return {
+                ...prev,
+                route: reroute.path,
+                stepIndex: 1,
+                explanation: `Link changed! ${peerMap.get(currentId)?.name} rerouted ${prev.packetId} through ${peerMap.get(reroute.path[1])?.name}.`
+              };
+            }
+            addRelayLog(`[BUFFER] ${nextId} offline and no alternate route. ${prev.packetId} buffered at ${peerMap.get(currentId)?.shortLabel}.`);
+            setMeshPeers((ps) => ps.map((p) => (p.id === currentId ? { ...p, bufferCount: p.bufferCount + 1 } : p)));
+            return {
+              ...prev,
+              phase: 'BUFFERED',
+              bufferedAtNodeId: currentId,
+              explanation: `Store-and-Forward active: ${peerMap.get(currentId)?.name} is holding ${prev.packetId} in its local buffer until a path to the Gateway opens.`
+            };
+          }
 
-    // Animate the incoming packet across nodes
-    animatePacketHop(packet.id, packet.decryptedText || packet.type);
-  };
+          const link = getLinkBetween(MESH_LINKS, currentId, nextId);
+          const reachedGateway = nextId === 'GATEWAY-SAT-01';
 
-  // STEP-BY-STEP CONTROLLED PACKET HOPPING ANIMATION
-  const animatePacketHop = (pktId, textPreview) => {
-    // Stage 0: Local Phone
-    setActiveHopState({
-      isActive: true,
-      packetId: pktId,
-      packetLabel: `${pktId}: ${textPreview.substring(0, 16)}...`,
-      currentHop: 0,
-      packetX: 100,
-      packetY: 180,
-      stageDescription: 'Node 1 (Your Phone): Encrypting AES-GCM-256 payload & generating BLE advertisement frame...',
-      isAckReturning: false
+          if (reachedGateway) {
+            addRelayLog(`[DELIVERED] ${prev.packetId} reached Coast Guard Starlink Gateway!`);
+            setMeshMessages((msgs) =>
+              msgs.map((m) =>
+                m.id === prev.packetId
+                  ? {
+                      ...m,
+                      status: 'DELIVERED',
+                      hops: nextIdx,
+                      hopTrail: prev.route.map((id) => peerMap.get(id)?.name || id)
+                    }
+                  : m
+              )
+            );
+            return {
+              ...prev,
+              phase: 'DELIVERED',
+              stepIndex: nextIdx,
+              explanation: `Delivered! ${nextPeer.name} decrypted ${prev.packetId}. Preparing signed receipt (ACK) back to your phone...`
+            };
+          }
+
+          addRelayLog(`[HOP ${nextIdx}] ${peerMap.get(currentId)?.shortLabel} → ${nextPeer.shortLabel} via ${link?.protocol || 'Mesh'}.`);
+          return {
+            ...prev,
+            stepIndex: nextIdx,
+            explanation: `Hop ${nextIdx}: ${nextPeer.name} received ${prev.packetId} via ${link?.protocol || 'Mesh'}, verified it isn't a duplicate, and is forwarding it.`
+          };
+        }
+
+        // Reached end of a partial (non-gateway) path -> Buffer here
+        const holdId = prev.route[prev.route.length - 1];
+        addRelayLog(`[BUFFER] ${prev.packetId} stored at ${peerMap.get(holdId)?.shortLabel} waiting for Gateway link.`);
+        setMeshPeers((ps) => ps.map((p) => (p.id === holdId ? { ...p, bufferCount: p.bufferCount + 1 } : p)));
+        return {
+          ...prev,
+          phase: 'BUFFERED',
+          bufferedAtNodeId: holdId,
+          explanation: `Store-and-Forward: ${peerMap.get(holdId)?.name} cannot reach the Gateway right now. It will hold ${prev.packetId} until a relay or Gateway comes online.`
+        };
+      }
+
+      if (prev.phase === 'DELIVERED') {
+        const reverseRoute = [...prev.route].reverse();
+        addRelayLog(`[ACK] Gateway signed receipt for ${prev.packetId}. Returning ACK along mesh...`);
+        return {
+          ...prev,
+          phase: 'ACK_RETURNING',
+          route: reverseRoute,
+          stepIndex: 0,
+          isAck: true,
+          explanation: `Returning ACK: Coast Guard Gateway sent a signed delivery receipt back along the mesh chain.`
+        };
+      }
+
+      if (prev.phase === 'ACK_RETURNING') {
+        const nextIdx = prev.stepIndex + 1;
+        if (nextIdx < prev.route.length) {
+          const targetId = prev.route[nextIdx];
+          if (targetId === 'NODE-LOCAL-01') {
+            const ackCode = `ACK-CG-${Math.floor(1000 + Math.random() * 9000)}`;
+            addRelayLog(`[CONFIRMED] ${prev.packetId} acknowledged with ${ackCode}.`);
+            setMeshMessages((msgs) =>
+              msgs.map((m) =>
+                m.id === prev.packetId
+                  ? { ...m, status: 'ACKNOWLEDGED', ackSignature: ackCode }
+                  : m
+              )
+            );
+            return {
+              ...prev,
+              phase: 'IDLE',
+              stepIndex: nextIdx,
+              isAck: false,
+              explanation: `Complete! Your phone received signed receipt ${ackCode}. Rescue teams have your alert.`
+            };
+          }
+          return {
+            ...prev,
+            stepIndex: nextIdx,
+            explanation: `ACK hopping back through ${peerMap.get(targetId)?.name} toward your phone...`
+          };
+        }
+        return { ...prev, phase: 'IDLE', isAck: false };
+      }
+
+      return prev;
     });
-    addRelayLog(`[NODE-1] Local phone sealed payload with E2EE. Transmitting via BLE 5.3.`);
+  }, [addRelayLog]);
 
-    // Stage 1: Hop to Peer Phone 19
-    setTimeout(() => {
-      setActiveHopState({
-        isActive: true,
-        packetId: pktId,
-        packetLabel: `${pktId}: Relaying...`,
-        currentHop: 1,
-        packetX: 270,
-        packetY: 120,
-        stageDescription: 'Node 2 (Citizen Phone #19): Ingested packet via BLE 5.3 (-68 dBm). Deduplication check OK. Forwarding via Wi-Fi Direct...',
-        isAckReturning: false
-      });
-      addRelayLog(`[NODE-2] Peer #19 received ${pktId}. Buffer: 1 pkt. Relay beam directed to Drone Sky-2.`);
-    }, 1800);
+  // Auto-advance timer when running & not paused
+  useEffect(() => {
+    if (isPaused || simState.phase === 'IDLE' || simState.phase === 'BUFFERED') return undefined;
+    const timer = setTimeout(advanceStep, speedMs);
+    return () => clearTimeout(timer);
+  }, [isPaused, simState.phase, simState.stepIndex, speedMs, advanceStep]);
 
-    // Stage 2: Hop to Drone Sky-2
-    setTimeout(() => {
-      setActiveHopState({
-        isActive: true,
-        packetId: pktId,
-        packetLabel: `${pktId}: Airborne Relay`,
-        currentHop: 2,
-        packetX: 440,
-        packetY: 180,
-        stageDescription: 'Node 3 (NDRF Drone Sky-2): Airborne relay node routing high-throughput 5.8 GHz microwave beam to Base Gateway...',
-        isAckReturning: false
-      });
-      addRelayLog(`[NODE-3] NDRF Drone Sky-2 in-flight relay active. Target: Starlink Coastal Gateway.`);
-    }, 3600);
+  // Auto-resume buffered packet if a path to the Gateway becomes available!
+  useEffect(() => {
+    if (simState.phase !== 'BUFFERED' || !simState.bufferedAtNodeId) return;
+    const resumeRoute = findMeshRoute(meshPeers, MESH_LINKS, simState.bufferedAtNodeId, 'GATEWAY-SAT-01');
+    if (resumeRoute.reachable) {
+      const peerMap = new Map(meshPeers.map((p) => [p.id, p]));
+      const holdId = simState.bufferedAtNodeId;
+      addRelayLog(`[RESUME] Link restored! ${peerMap.get(holdId)?.shortLabel} forwarding buffered ${simState.packetId}.`);
+      setMeshPeers((ps) => ps.map((p) => (p.id === holdId ? { ...p, bufferCount: Math.max(0, p.bufferCount - 1) } : p)));
+      setSimState((prev) => ({
+        ...prev,
+        phase: 'HOPPING',
+        route: resumeRoute.path,
+        stepIndex: 0,
+        bufferedAtNodeId: null,
+        explanation: `Link restored! ${peerMap.get(holdId)?.name} is now forwarding buffered ${prev.packetId} to ${peerMap.get(resumeRoute.path[1])?.name}.`
+      }));
+    }
+  }, [meshPeers, simState.phase, simState.bufferedAtNodeId, simState.packetId, addRelayLog]);
 
-    // Stage 3: Reached Starlink Rescue Gateway
-    setTimeout(() => {
-      setActiveHopState({
-        isActive: true,
-        packetId: pktId,
-        packetLabel: `[DELIVERED] ${pktId}`,
-        currentHop: 3,
-        packetX: 610,
-        packetY: 120,
-        stageDescription: 'Node 4 (Starlink Gateway): DELIVERED! Coast Guard MRCC Decrypts E2EE payload. First Responder team assigned!',
-        isAckReturning: false
-      });
-      addRelayLog(`[GATEWAY] ${pktId} DELIVERED to Coast Guard MRCC. Registered in National Rescue Command.`);
-    }, 5400);
-
-    // Stage 4: Signed ACK returns down the mesh chain
-    setTimeout(() => {
-      const ackCode = `ACK-CG-${Math.floor(1000 + Math.random() * 9000)}`;
-      setActiveHopState({
-        isActive: true,
-        packetId: pktId,
-        packetLabel: `✅ ${ackCode}`,
-        currentHop: 4,
-        packetX: 100,
-        packetY: 180,
-        stageDescription: `ACK Receipt Verified! Gateway returned cryptographic confirmation (${ackCode}) back to your device!`,
-        isAckReturning: true
-      });
-      addRelayLog(`[ACK] Signed receipt ${ackCode} returned through mesh chain to sender phone.`);
-
-      // Update message status in table
-      setMeshMessages(prev =>
-        prev.map(m =>
-          m.id === pktId
-            ? {
-                ...m,
-                status: 'ACKNOWLEDGED',
-                ackSignature: `SIG-RSA4096-GATEWAY-${ackCode}`
-              }
-            : m
-        )
-      );
-
-      setIsBroadcasting(false);
-    }, 7200);
-
-    // Reset hop state after completion
-    setTimeout(() => {
-      setActiveHopState(prev => ({ ...prev, isActive: false, stageDescription: 'Mesh Idle. All in-flight packets acknowledged.' }));
-    }, 10000);
+  const toggleNodeOnline = (nodeId) => {
+    if (nodeId === 'NODE-LOCAL-01') return;
+    setMeshPeers((prev) =>
+      prev.map((p) => {
+        if (p.id !== nodeId) return p;
+        const nextOnline = !p.online;
+        addRelayLog(`[NODE] ${p.shortLabel} switched ${nextOnline ? 'ONLINE' : 'OFFLINE'}.`);
+        return { ...p, online: nextOnline };
+      })
+    );
   };
 
-  // Broadcast Message over Simulated BLE & Wi-Fi Direct Mesh
+  const applyScenario = (scenario) => {
+    setMeshPeers((prev) =>
+      prev.map((p) => {
+        if (scenario === 'normal') return { ...p, online: true, bufferCount: 0 };
+        if (scenario === 'drone_down') return { ...p, online: p.id !== 'PEER-DRONE-02', bufferCount: 0 };
+        if (scenario === 'broken_link') return { ...p, online: p.id !== 'GATEWAY-SAT-01', bufferCount: 0 };
+        return p;
+      })
+    );
+    const pktId = `PKT-${Math.floor(1000 + Math.random() * 9000)}`;
+    const labels = {
+      normal: 'Normal Relay Test',
+      drone_down: 'Reroute via Buoy Test',
+      broken_link: 'Store & Forward Test'
+    };
+    setTimeout(() => startSimulation(pktId, labels[scenario]), 50);
+  };
+
   const handleBroadcastMessage = async (e) => {
     e.preventDefault();
     if (!inputMsg.trim()) return;
 
-    setIsBroadcasting(true);
     const packetId = `PKT-${Math.floor(1000 + Math.random() * 9000)}`;
-
     const newPacket = {
       id: packetId,
-      senderName: 'You (Local Citizen Device)',
+      senderName: 'You (Local Device)',
       senderNodeId: 'NODE-LOCAL-01',
       type: msgType,
       timestamp: new Date().toISOString(),
       status: 'QUEUED',
       hops: 0,
       ttl: 6,
-      encryptedPayload: `0x${Array.from({ length: 24 }, () => Math.floor(Math.random() * 16).toString(16)).join('')}`,
-      decryptedText: inputMsg,
+      decryptedText: inputMsg.trim(),
       coordinates: userLocation || { lat: 13.052, lng: 80.235 },
-      hopTrail: ['Local Phone [Sender Node: BLE 5.3 / Wi-Fi Direct]'],
+      hopTrail: ['Your Device (Local Node)'],
       ackSignature: null
     };
 
-    // Add to local list
-    setMeshMessages(prev => [newPacket, ...prev]);
-    setSeenPacketIds(prev => new Set(prev).add(packetId));
+    setMeshMessages((prev) => [newPacket, ...prev]);
+    setSeenPacketIds((prev) => new Set(prev).add(packetId));
     setInputMsg('');
 
-    // Broadcast across HTML5 BroadcastChannel for other tabs
     if (broadcastChannelRef.current) {
       try {
         broadcastChannelRef.current.postMessage(newPacket);
-      } catch (err) {
-        console.warn('BroadcastChannel send error:', err);
+      } catch {
+        // Ignore
       }
     }
 
-    // Trigger visual hop animation
-    animatePacketHop(packetId, newPacket.decryptedText);
+    startSimulation(packetId, newPacket.decryptedText);
 
-    // Sync to backend if available
     try {
       await fetch('/api/disaster/mesh/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ packet: newPacket })
       });
-    } catch (e) {
-      // Expected in pure offline mesh mode
+    } catch {
+      // Expected when offline
     }
   };
 
+  // Packet visual coordinates
+  const activeNodeId = simState.route[simState.stepIndex] || 'NODE-LOCAL-01';
+  const activePeerPos = meshPeers.find((p) => p.id === activeNodeId) || meshPeers[0];
+  const isSimRunning = simState.phase !== 'IDLE';
+
   return (
-    <div className="offline-mesh-container" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-      
-      {/* 1. Network Status Banner & Offline Mode Toggle */}
-      <div 
-        className="glass-panel" 
-        style={{ 
-          padding: '20px', 
-          borderLeft: isOfflineMode ? '4px solid var(--color-warning)' : '4px solid var(--color-primary)',
-          background: isOfflineMode ? 'linear-gradient(180deg, rgba(245, 166, 35, 0.12) 0%, rgba(12, 22, 48, 0.7) 100%)' : 'var(--bg-panel)'
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '15px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span className="live-pulse-badge" style={{ 
-                background: isOfflineMode ? 'rgba(245, 166, 35, 0.25)' : 'rgba(0, 242, 254, 0.25)', 
-                color: isOfflineMode ? 'var(--color-warning)' : 'var(--color-primary)',
-                border: isOfflineMode ? '1px solid var(--color-warning)' : '1px solid var(--color-primary)'
-              }}>
-                <span className="pulse-dot" style={{ backgroundColor: isOfflineMode ? 'var(--color-warning)' : 'var(--color-primary)' }}></span>
-                {isOfflineMode ? 'OFFLINE P2P MESH NETWORKING ACTIVE' : 'HYBRID MESH & CELLULAR UPLINK'}
-              </span>
-              <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
-                Decentralized Bluetooth 5.3 & Wi-Fi Direct Multi-Hop Swarm
-              </span>
-            </div>
-
-            <h2 style={{ fontSize: '24px', fontWeight: '800', color: '#fff', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '10px' }}>
-              {isOfflineMode ? <WifiOff size={26} color="var(--color-warning)" /> : <Radio size={26} color="var(--color-primary)" />}
-              Offline Peer-to-Peer Emergency Mesh Network
-            </h2>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '13px', maxWidth: '750px', marginTop: '4px', lineHeight: '1.6' }}>
-              When commercial cell towers and fiber lines fail during disasters, participating citizen phones automatically form an ad-hoc multi-hop relay. Packets are cryptographically sealed, stored in local buffers, and passed hop-by-hop until reaching an active rescue gateway.
-            </p>
-          </div>
-
-          {/* Toggle Offline Mode Button */}
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px' }}>
-            <button
-              onClick={onToggleOfflineMode}
-              style={{
-                background: isOfflineMode ? 'var(--color-warning)' : 'rgba(0, 242, 254, 0.2)',
-                color: isOfflineMode ? '#000' : 'var(--color-primary)',
-                border: '1px solid var(--border-glow)',
-                padding: '8px 16px',
-                borderRadius: '8px',
-                fontWeight: '700',
-                fontSize: '13px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                transition: 'all 0.3s ease'
-              }}
-            >
-              {isOfflineMode ? <WifiOff size={16} /> : <Wifi size={16} />}
-              <span>{isOfflineMode ? 'Disable Offline Mode (Online)' : 'Simulate Complete Network Failure (Offline)'}</span>
-            </button>
-            <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-              Open two browser windows to test real-time P2P packet hopping!
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', paddingBottom: '24px' }}>
+      {/* 1. Header & Mode Banner */}
+      <div style={{
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border)',
+        borderLeft: `4px solid ${isOfflineMode ? 'var(--color-warning)' : 'var(--color-primary)'}`,
+        borderRadius: 'var(--radius-md)',
+        padding: '16px 20px',
+        boxShadow: 'var(--shadow-card)',
+        display: 'flex',
+        flexWrap: 'wrap',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: '12px'
+      }}>
+        <div style={{ maxWidth: '720px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <span style={{
+              fontSize: '11px',
+              fontWeight: '700',
+              padding: '3px 10px',
+              borderRadius: '999px',
+              background: isOfflineMode ? 'var(--color-warning-bg)' : 'var(--color-info-bg)',
+              color: isOfflineMode ? 'var(--color-warning)' : 'var(--color-primary)',
+              border: `1px solid ${isOfflineMode ? 'var(--color-warning-border)' : 'var(--border-strong)'}`
+            }}>
+              {isOfflineMode ? 'OFFLINE P2P MESH ACTIVE' : 'HYBRID MESH + CELLULAR'}
+            </span>
+            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+              Bluetooth 5.3 • Wi-Fi Direct • Long-Range UHF
             </span>
           </div>
+          <h2 className="page-title" style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {isOfflineMode ? <WifiOff size={20} color="var(--color-warning)" /> : <Radio size={20} color="var(--color-primary)" />}
+            Offline Peer-to-Peer Emergency Mesh
+          </h2>
+          <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginTop: '4px' }}>
+            When cell towers fail, your phone hops encrypted SOS alerts across nearby phones, drones, and ocean buoys until reaching a Coast Guard gateway.
+          </p>
         </div>
 
-        {/* PROMINENT DELIVERY DISCLAIMER BOX */}
-        <div style={{ 
-          marginTop: '16px', 
-          background: 'rgba(255, 71, 114, 0.12)', 
-          border: '1px solid rgba(255, 71, 114, 0.4)', 
-          borderRadius: '8px', 
-          padding: '12px 16px',
-          display: 'flex',
-          gap: '12px',
-          alignItems: 'flex-start'
-        }}>
-          <AlertTriangle size={20} color="var(--color-danger)" style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div>
-            <div style={{ fontSize: '12px', fontWeight: '800', color: 'var(--color-danger)' }}>
-              ⚠️ Decentralized Mesh Transmission & Delivery Guarantee Notice
-            </div>
-            <p style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px', lineHeight: '1.5' }}>
-              In decentralized peer-to-peer mesh mode, message transmission relies on opportunistic physical relay across participating devices (BLE ~100m, Wi-Fi Direct ~250m). <strong>Message delivery cannot be guaranteed without a continuous reachable communication path or unbroken chain of devices leading to an active gateway.</strong> Store-and-forward buffers hold packets locally until a participating node enters range.
-            </p>
-          </div>
-        </div>
+        <button
+          onClick={onToggleOfflineMode}
+          style={{
+            padding: '9px 14px',
+            borderRadius: 'var(--radius-sm)',
+            border: `1px solid ${isOfflineMode ? 'var(--color-warning)' : 'var(--color-primary)'}`,
+            background: isOfflineMode ? 'var(--color-warning)' : 'var(--color-primary-light)',
+            color: isOfflineMode ? '#fff' : 'var(--color-primary)',
+            fontWeight: '600',
+            fontSize: '13px',
+            cursor: 'pointer',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px'
+          }}
+        >
+          {isOfflineMode ? <WifiOff size={15} /> : <Wifi size={15} />}
+          <span>{isOfflineMode ? 'Switch Back to Online' : 'Simulate Cell Tower Failure'}</span>
+        </button>
       </div>
 
-      {/* 2. REAL-TIME MESH TOPOLOGY VISUALIZER & DYNAMIC HOP ANIMATION */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.4fr 1fr', gap: '20px' }}>
-        
-        {/* Left: Dynamic Mesh Graph Canvas */}
-        <div className="glass-panel" style={{ padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      {/* 2. How It Works (4-Step Plain English Strip) */}
+      <div style={{
+        display: 'grid',
+        gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+        gap: '10px'
+      }}>
+        {HOW_IT_WORKS_STEPS.map((item) => (
+          <div key={item.step} style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-sm)',
+            padding: '10px 12px',
+            display: 'flex',
+            gap: '10px',
+            alignItems: 'flex-start'
+          }}>
+            <span style={{
+              width: '22px',
+              height: '22px',
+              borderRadius: '50%',
+              background: 'var(--color-primary-light)',
+              color: 'var(--color-primary)',
+              fontSize: '12px',
+              fontWeight: '700',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0
+            }}>
+              {item.step}
+            </span>
             <div>
-              <h3 style={{ fontSize: '15px', fontWeight: '800', color: '#fff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Share2 size={17} color="var(--color-primary)" />
-                Real-Time Mesh Topology & Packet Hopping Canvas
+              <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-primary)' }}>{item.title}</div>
+              <div style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.4, marginTop: '2px' }}>{item.desc}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* 3. Interactive Topology & Live Explainer */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px' }}>
+        {/* Left: Topology Canvas + Scenario Controls */}
+        <div style={{
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border)',
+          borderRadius: 'var(--radius-md)',
+          padding: '16px',
+          boxShadow: 'var(--shadow-card)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '12px'
+        }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <div>
+              <h3 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Share2 size={16} color="var(--color-primary)" />
+                Interactive Mesh Simulator
               </h3>
-              <p style={{ fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                Click any node to inspect radio telemetry. Watch packets traverse hops in real time.
-              </p>
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+                Click any node to inspect or toggle it offline.
+              </div>
             </div>
 
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => startSimulation(`PKT-${Math.floor(1000 + Math.random() * 9000)}`, 'Quick Test Ping')}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: 'none',
+                  background: 'var(--color-primary)',
+                  color: '#fff',
+                  fontSize: '12px',
+                  fontWeight: '600',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}
+              >
+                <Play size={13} /> Run Test
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPaused((p) => !p)}
+                disabled={!isSimRunning || simState.phase === 'BUFFERED'}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-strong)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--text-primary)',
+                  fontSize: '12px',
+                  fontWeight: '600',
+                  cursor: !isSimRunning ? 'not-allowed' : 'pointer',
+                  opacity: !isSimRunning ? 0.5 : 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px'
+                }}
+              >
+                {isPaused ? <Play size={13} /> : <Pause size={13} />}
+                {isPaused ? 'Resume' : 'Pause'}
+              </button>
+              <button
+                type="button"
+                onClick={advanceStep}
+                disabled={!isSimRunning || simState.phase === 'BUFFERED'}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 'var(--radius-sm)',
+                  border: '1px solid var(--border-strong)',
+                  background: 'var(--bg-app)',
+                  color: 'var(--text-primary)',
+                  fontSize: '12px',
+                  fontWeight: '600',
+                  cursor: !isSimRunning ? 'not-allowed' : 'pointer',
+                  opacity: !isSimRunning ? 0.5 : 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px'
+                }}
+              >
+                <SkipForward size={13} /> Step
+              </button>
+            </div>
+          </div>
+
+          {/* 1-Click Scenario Presets */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
+            <span style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-muted)', marginRight: '4px' }}>PRESETS:</span>
             <button
-              className="btn-secondary"
-              style={{ fontSize: '11px', padding: '4px 10px', borderColor: 'var(--color-primary)', color: 'var(--color-primary)' }}
-              onClick={() => animatePacketHop(`PKT-${Math.floor(1000 + Math.random() * 9000)}`, 'Emergency Ping Simulation')}
-              disabled={activeHopState.isActive}
+              type="button"
+              onClick={() => applyScenario('normal')}
+              style={{
+                padding: '4px 9px', borderRadius: '999px', fontSize: '11px', fontWeight: '600', cursor: 'pointer',
+                border: '1px solid var(--border-strong)', background: 'var(--bg-app)', color: 'var(--text-primary)'
+              }}
             >
-              <Play size={13} />
-              <span>Simulate Test Relay Hop</span>
+              1. Normal Relay
+            </button>
+            <button
+              type="button"
+              onClick={() => applyScenario('drone_down')}
+              style={{
+                padding: '4px 9px', borderRadius: '999px', fontSize: '11px', fontWeight: '600', cursor: 'pointer',
+                border: '1px solid var(--color-warning-border)', background: 'var(--color-warning-bg)', color: 'var(--color-warning)'
+              }}
+            >
+              2. Drone Offline (Auto-Reroute)
+            </button>
+            <button
+              type="button"
+              onClick={() => applyScenario('broken_link')}
+              style={{
+                padding: '4px 9px', borderRadius: '999px', fontSize: '11px', fontWeight: '600', cursor: 'pointer',
+                border: '1px solid var(--color-danger-border)', background: 'var(--color-danger-bg)', color: 'var(--color-danger)'
+              }}
+            >
+              3. Gateway Down (Store & Forward)
+            </button>
+            <button
+              type="button"
+              onClick={() => setSpeedMs((s) => (s === 1400 ? 700 : 1400))}
+              style={{
+                marginLeft: 'auto', padding: '4px 8px', borderRadius: 'var(--radius-sm)', fontSize: '11px', fontWeight: '600',
+                cursor: 'pointer', border: '1px solid var(--border)', background: 'var(--bg-app)', color: 'var(--text-secondary)'
+              }}
+            >
+              Speed: {speedMs === 700 ? '2x Fast' : '1x Normal'}
             </button>
           </div>
 
-          {/* SVG Mesh Topology Canvas */}
-          <div style={{ background: '#020615', border: '1px solid rgba(0, 242, 254, 0.15)', borderRadius: '10px', height: '380px', position: 'relative', overflow: 'hidden' }}>
-            <svg viewBox="0 0 700 360" style={{ width: '100%', height: '100%' }}>
-              <defs>
-                <linearGradient id="activeLinkGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#00f2fe" />
-                  <stop offset="100%" stopColor="#05ffb0" />
-                </linearGradient>
-              </defs>
+          {/* SVG Topology Canvas */}
+          <div style={{ background: '#0B192C', borderRadius: 'var(--radius-sm)', height: '330px', position: 'relative', overflow: 'hidden' }}>
+            <svg viewBox="0 0 700 340" style={{ width: '100%', height: '100%' }}>
+              {/* Radio Links */}
+              {MESH_LINKS.map((link) => {
+                const a = meshPeers.find((p) => p.id === link.from);
+                const b = meshPeers.find((p) => p.id === link.to);
+                if (!a || !b) return null;
+                const bothOnline = a.online && b.online;
+                const onActiveRoute =
+                  simState.route.includes(a.id) &&
+                  simState.route.includes(b.id) &&
+                  Math.abs(simState.route.indexOf(a.id) - simState.route.indexOf(b.id)) === 1;
 
-              {/* Connecting Radio Mesh Links */}
-              <g stroke="rgba(0, 242, 254, 0.2)" strokeWidth="2" strokeDasharray="4,4">
-                {/* Node 1 to Peer Phone */}
-                <line 
-                  x1="100" y1="180" x2="270" y2="120" 
-                  stroke={activeHopState.currentHop === 1 ? '#00f2fe' : 'rgba(0, 242, 254, 0.3)'} 
-                  strokeWidth={activeHopState.currentHop === 1 ? 4 : 2} 
-                />
-                {/* Peer Phone to Drone */}
-                <line 
-                  x1="270" y1="120" x2="440" y2="180" 
-                  stroke={activeHopState.currentHop === 2 ? '#00f2fe' : 'rgba(0, 242, 254, 0.3)'} 
-                  strokeWidth={activeHopState.currentHop === 2 ? 4 : 2} 
-                />
-                {/* Drone to Ocean Buoy */}
-                <line x1="440" y1="180" x2="440" y2="290" stroke="rgba(0, 242, 254, 0.15)" strokeWidth="1.5" />
-                {/* Drone to Gateway */}
-                <line 
-                  x1="440" y1="180" x2="610" y2="120" 
-                  stroke={activeHopState.currentHop === 3 ? '#05ffb0' : 'rgba(5, 255, 176, 0.3)'} 
-                  strokeWidth={activeHopState.currentHop === 3 ? 4 : 2} 
-                />
-              </g>
+                return (
+                  <line
+                    key={`${link.from}-${link.to}`}
+                    x1={a.x}
+                    y1={a.y}
+                    x2={b.x}
+                    y2={b.y}
+                    stroke={!bothOnline ? 'rgba(255,255,255,0.08)' : onActiveRoute ? (simState.isAck ? '#34D399' : '#38BDF8') : 'rgba(56, 189, 248, 0.28)'}
+                    strokeWidth={onActiveRoute ? 3.5 : 1.5}
+                    strokeDasharray={!bothOnline ? '3,6' : onActiveRoute ? 'none' : '4,4'}
+                  />
+                );
+              })}
 
-              {/* LIVE IN-FLIGHT PACKET CAPSULE (ONLY APPEARS ON ACTUAL MESSAGE/SOS) */}
-              {activeHopState.isActive && (
-                <g 
-                  transform={`translate(${activeHopState.packetX}, ${activeHopState.packetY})`}
-                  style={{ transition: 'transform 1.4s cubic-bezier(0.4, 0, 0.2, 1)' }}
+              {/* Animated Packet Capsule */}
+              {isSimRunning && activePeerPos && (
+                <g
+                  transform={`translate(${activePeerPos.x}, ${activePeerPos.y})`}
+                  style={{ transition: `transform ${Math.max(400, speedMs - 200)}ms ease-in-out` }}
                 >
-                  <circle r="16" fill="none" stroke={activeHopState.isAckReturning ? '#05ffb0' : '#ff4772'} strokeWidth="2" opacity="0.8">
-                    <animate attributeName="r" values="8;20;8" dur="1s" repeatCount="indefinite" />
+                  <circle
+                    r="20"
+                    fill="none"
+                    stroke={simState.phase === 'BUFFERED' ? '#FBBF24' : simState.isAck ? '#34D399' : '#F43F5E'}
+                    strokeWidth="2"
+                  >
+                    <animate attributeName="r" values="14;24;14" dur="1.2s" repeatCount="indefinite" />
                   </circle>
-                  <circle r="8" fill={activeHopState.isAckReturning ? '#05ffb0' : '#ff4772'} stroke="#fff" strokeWidth="1.5" />
-                  
-                  {/* Floating Packet Label Tag */}
-                  <rect x="-60" y="-32" width="120" height="20" fill="rgba(0,0,0,0.9)" rx="4" stroke={activeHopState.isAckReturning ? '#05ffb0' : '#ff4772'} strokeWidth="1" />
-                  <text x="0" y="-18" fill="#fff" fontSize="8" fontWeight="800" textAnchor="middle">
-                    {activeHopState.packetLabel}
+                  <circle
+                    r="8"
+                    fill={simState.phase === 'BUFFERED' ? '#FBBF24' : simState.isAck ? '#34D399' : '#F43F5E'}
+                    stroke="#fff"
+                    strokeWidth="1.5"
+                  />
+                  <rect x="-52" y="-36" width="104" height="18" rx="4" fill="rgba(11,25,44,0.95)" stroke="#38BDF8" strokeWidth="1" />
+                  <text x="0" y="-24" fill="#fff" fontSize="9" fontWeight="700" textAnchor="middle">
+                    {simState.phase === 'BUFFERED' ? `BUFFERED ${simState.packetId}` : simState.isAck ? `ACK ${simState.packetId}` : simState.packetId}
                   </text>
                 </g>
               )}
 
-              {/* Node 1: Local User Device */}
-              <g 
-                transform="translate(100, 180)" 
-                onClick={() => setSelectedNode(meshPeers[0])}
-                style={{ cursor: 'pointer' }}
-              >
-                <circle r={activeHopState.currentHop === 0 ? 32 : 24} fill="none" stroke="var(--color-primary)" strokeWidth="1.5" opacity="0.5">
-                  <animate attributeName="r" values="18;30;18" dur="2s" repeatCount="indefinite" />
-                </circle>
-                <circle r="16" fill="rgba(0, 242, 254, 0.25)" stroke="var(--color-primary)" strokeWidth="2" />
-                <text x="0" y="5" fill="#fff" fontSize="12" textAnchor="middle">📱</text>
-                <text x="0" y="32" fill="#00f2fe" fontSize="10" fontWeight="800" textAnchor="middle">YOUR PHONE</text>
-                <text x="0" y="44" fill="var(--text-muted)" fontSize="8" textAnchor="middle">Origin Node (BLE)</text>
-              </g>
-
-              {/* Node 2: Citizen Mobile Peer #19 */}
-              <g 
-                transform="translate(270, 120)" 
-                onClick={() => setSelectedNode(meshPeers[1])}
-                style={{ cursor: 'pointer' }}
-              >
-                {activeHopState.currentHop === 1 && (
-                  <circle r="26" fill="none" stroke="var(--color-success)" strokeWidth="2" strokeDasharray="3,3" />
-                )}
-                <circle r="16" fill="rgba(5, 255, 176, 0.25)" stroke="var(--color-success)" strokeWidth="2" />
-                <text x="0" y="4" fill="#fff" fontSize="11" textAnchor="middle">📲</text>
-                <text x="0" y="28" fill="#fff" fontSize="9" fontWeight="700" textAnchor="middle">Peer #19 (75m)</text>
-                <text x="0" y="38" fill="var(--color-success)" fontSize="8" textAnchor="middle">Buffer: 1 pkt | -68dBm</text>
-              </g>
-
-              {/* Node 3: NDRF SAR Mesh Drone Relay */}
-              <g 
-                transform="translate(440, 180)" 
-                onClick={() => setSelectedNode(meshPeers[2])}
-                style={{ cursor: 'pointer' }}
-              >
-                {activeHopState.currentHop === 2 && (
-                  <circle r="28" fill="none" stroke="#0088ff" strokeWidth="2" strokeDasharray="3,3" />
-                )}
-                <circle r="18" fill="rgba(0, 136, 255, 0.25)" stroke="#0088ff" strokeWidth="2" />
-                <text x="0" y="5" fill="#fff" fontSize="13" textAnchor="middle">🛸</text>
-                <text x="0" y="32" fill="#fff" fontSize="9" fontWeight="700" textAnchor="middle">Drone Sky-2</text>
-                <text x="0" y="42" fill="#0088ff" fontSize="8" textAnchor="middle">Wi-Fi Direct Relay (190m)</text>
-              </g>
-
-              {/* Node 4: Ocean Buoy */}
-              <g 
-                transform="translate(440, 290)" 
-                onClick={() => setSelectedNode(meshPeers[3])}
-                style={{ cursor: 'pointer' }}
-              >
-                <circle r="13" fill="rgba(245, 166, 35, 0.25)" stroke="var(--color-warning)" strokeWidth="1.5" />
-                <text x="0" y="4" fill="#fff" fontSize="9" textAnchor="middle">⚓</text>
-                <text x="0" y="24" fill="var(--text-muted)" fontSize="8" textAnchor="middle">Buoy FC-PAC-01 (380m)</text>
-              </g>
-
-              {/* Node 5: Starlink Rescue Gateway */}
-              <g 
-                transform="translate(610, 120)" 
-                onClick={() => setSelectedNode(meshPeers[4])}
-                style={{ cursor: 'pointer' }}
-              >
-                <circle r={activeHopState.currentHop === 3 ? 34 : 24} fill="none" stroke="#05ffb0" strokeWidth="2" strokeDasharray="3,3">
-                  <animate attributeName="r" values="20;32;20" dur="2s" repeatCount="indefinite" />
-                </circle>
-                <circle r="18" fill="rgba(5, 255, 176, 0.3)" stroke="#05ffb0" strokeWidth="2.5" />
-                <text x="0" y="6" fill="#fff" fontSize="13" textAnchor="middle">🛰️</text>
-                <text x="0" y="34" fill="#05ffb0" fontSize="10" fontWeight="900" textAnchor="middle">STARLINK GATEWAY</text>
-                <text x="0" y="46" fill="var(--text-secondary)" fontSize="8" textAnchor="middle">Coast Guard Base (Online)</text>
-              </g>
+              {/* Nodes */}
+              {meshPeers.map((peer) => {
+                const isSelected = peer.id === selectedNodeId;
+                const ringColor = !peer.online ? '#EF4444' : peer.id === 'GATEWAY-SAT-01' ? '#34D399' : '#38BDF8';
+                return (
+                  <g
+                    key={peer.id}
+                    transform={`translate(${peer.x}, ${peer.y})`}
+                    onClick={() => setSelectedNodeId(peer.id)}
+                    style={{ cursor: 'pointer', opacity: peer.online ? 1 : 0.45 }}
+                  >
+                    {isSelected && (
+                      <circle r="26" fill="none" stroke="#FBBF24" strokeWidth="2" strokeDasharray="3,3" />
+                    )}
+                    <circle r="18" fill={peer.online ? 'rgba(22, 138, 173, 0.35)' : 'rgba(239, 68, 68, 0.25)'} stroke={ringColor} strokeWidth="2" />
+                    <text x="0" y="5" fontSize="13" textAnchor="middle">{peer.icon}</text>
+                    <text x="0" y="32" fill="#fff" fontSize="9.5" fontWeight="700" textAnchor="middle">{peer.shortLabel}</text>
+                    <text x="0" y="43" fill={peer.online ? '#94A3B8' : '#FCA5A5'} fontSize="8" textAnchor="middle">
+                      {peer.online ? (peer.bufferCount > 0 ? `Buffered: ${peer.bufferCount}` : peer.subLabel) : 'OFFLINE'}
+                    </text>
+                  </g>
+                );
+              })}
             </svg>
+          </div>
 
-            {/* In-Flight Packet Dynamic Stage Description Bar */}
-            <div style={{
-              position: 'absolute',
-              bottom: '10px',
-              left: '12px',
-              right: '12px',
-              background: 'rgba(7, 14, 32, 0.9)',
-              backdropFilter: 'blur(8px)',
-              border: activeHopState.isActive ? '1px solid var(--color-primary)' : '1px solid var(--border-muted)',
-              padding: '8px 14px',
-              borderRadius: '8px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              fontSize: '12px',
-              color: '#fff',
-              transition: 'all 0.3s ease'
-            }}>
-              <span className="pulse-dot" style={{ backgroundColor: activeHopState.isActive ? 'var(--color-primary)' : 'var(--color-success)' }}></span>
-              <strong>Active Transmission Status:</strong>
-              <span style={{ color: activeHopState.isAckReturning ? 'var(--color-success)' : 'var(--color-primary)' }}>
-                {activeHopState.stageDescription}
-              </span>
+          {/* Live Plain-English Explainer Banner */}
+          <div style={{
+            padding: '10px 12px',
+            borderRadius: 'var(--radius-sm)',
+            background: simState.phase === 'BUFFERED' ? 'var(--color-warning-bg)' : 'var(--bg-app)',
+            border: `1px solid ${simState.phase === 'BUFFERED' ? 'var(--color-warning-border)' : 'var(--border)'}`,
+            display: 'flex',
+            gap: '10px',
+            alignItems: 'flex-start',
+            fontSize: '13px'
+          }}>
+            <Info size={16} color={simState.phase === 'BUFFERED' ? 'var(--color-warning)' : 'var(--color-primary)'} style={{ flexShrink: 0, marginTop: '2px' }} />
+            <div>
+              <strong style={{ color: 'var(--text-primary)' }}>What’s happening now: </strong>
+              <span style={{ color: 'var(--text-secondary)' }}>{simState.explanation}</span>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                Current live route status:{' '}
+                {currentRoutePreview.reachable
+                  ? `Reachable in ${currentRoutePreview.path.length - 1} hops (${currentRoutePreview.path.map((id) => meshPeers.find((p) => p.id === id)?.shortLabel).join(' → ')})`
+                  : 'Broken — packets will buffer at the furthest reachable node until a link returns.'}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Right: Selected Node Radio Telemetry & Live Hop Logs */}
+        {/* Right: Node Inspector & Live Log */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-          
-          {/* Node Radio Inspector Card */}
-          <div className="glass-panel" style={{ padding: '16px', borderTop: '3px solid var(--color-primary)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          {/* Selected Node Card */}
+          <div style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            borderTop: `3px solid ${selectedNode.online ? 'var(--color-primary)' : 'var(--color-danger)'}`,
+            borderRadius: 'var(--radius-md)',
+            padding: '16px',
+            boxShadow: 'var(--shadow-card)'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
               <div>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: '700' }}>INSPECTED RADIO NODE</span>
-                <h4 style={{ fontSize: '14px', fontWeight: '800', color: '#fff', marginTop: '2px' }}>
-                  {selectedNode.name}
+                <div style={{ fontSize: '10px', fontWeight: '700', color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                  Selected Node
+                </div>
+                <h4 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-primary)', marginTop: '2px' }}>
+                  {selectedNode.icon} {selectedNode.name}
                 </h4>
-                <div style={{ fontSize: '11px', color: 'var(--color-secondary)' }}>
-                  Protocol: <strong>{selectedNode.protocol}</strong>
+                <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  {selectedNode.roleDescription}
                 </div>
               </div>
 
-              <div style={{ textAlign: 'right' }}>
-                <div style={{ fontSize: '14px', fontWeight: '800', color: selectedNode.rssiDbm > -75 ? 'var(--color-success)' : 'var(--color-warning)' }}>
-                  {selectedNode.rssiDbm} dBm
-                </div>
-                <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Signal Strength</div>
-              </div>
+              {selectedNode.id !== 'NODE-LOCAL-01' && (
+                <button
+                  type="button"
+                  onClick={() => toggleNodeOnline(selectedNode.id)}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 'var(--radius-sm)',
+                    border: `1px solid ${selectedNode.online ? 'var(--color-danger-border)' : 'var(--color-success-border)'}`,
+                    background: selectedNode.online ? 'var(--color-danger-bg)' : 'var(--color-success-bg)',
+                    color: selectedNode.online ? 'var(--color-danger)' : 'var(--color-success)',
+                    fontSize: '12px',
+                    fontWeight: '600',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    flexShrink: 0
+                  }}
+                >
+                  <Power size={13} />
+                  {selectedNode.online ? 'Take Offline' : 'Bring Online'}
+                </button>
+              )}
             </div>
 
-            {/* Metrics Grid */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginTop: '12px', fontSize: '11px' }}>
-              <div style={{ background: 'rgba(0,0,0,0.3)', padding: '6px', borderRadius: '6px', textAlign: 'center' }}>
-                <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>Distance</span>
-                <div style={{ fontWeight: '700', color: '#fff' }}>{selectedNode.distanceMeters}m</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', marginTop: '12px' }}>
+              <div style={{ background: 'var(--bg-app)', padding: '8px', borderRadius: 'var(--radius-sm)', textAlign: 'center', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Protocol</div>
+                <div style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-primary)' }}>{selectedNode.protocol}</div>
               </div>
-              <div style={{ background: 'rgba(0,0,0,0.3)', padding: '6px', borderRadius: '6px', textAlign: 'center' }}>
-                <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>Buffer Queue</span>
-                <div style={{ fontWeight: '700', color: 'var(--color-primary)' }}>{selectedNode.bufferCount} pkts</div>
+              <div style={{ background: 'var(--bg-app)', padding: '8px', borderRadius: 'var(--radius-sm)', textAlign: 'center', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Signal</div>
+                <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-primary)' }}>{selectedNode.rssiDbm} dBm</div>
               </div>
-              <div style={{ background: 'rgba(0,0,0,0.3)', padding: '6px', borderRadius: '6px', textAlign: 'center' }}>
-                <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>Battery</span>
-                <div style={{ fontWeight: '700', color: 'var(--color-success)' }}>{selectedNode.batteryPercent}%</div>
+              <div style={{ background: 'var(--bg-app)', padding: '8px', borderRadius: 'var(--radius-sm)', textAlign: 'center', border: '1px solid var(--border)' }}>
+                <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Buffer</div>
+                <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--color-primary)' }}>{selectedNode.bufferCount} pkts</div>
               </div>
             </div>
           </div>
 
-          {/* Microsecond Chronological Hop Audit Log */}
-          <div className="glass-panel" style={{ padding: '16px', flex: 1, display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <h4 style={{ fontSize: '12px', fontWeight: '800', color: '#fff', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Clock size={14} color="var(--color-warning)" />
-              Real-Time Peer Relay Hop Audit Stream
-            </h4>
+          {/* Live Relay Event Log */}
+          <div style={{
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-md)',
+            padding: '16px',
+            boxShadow: 'var(--shadow-card)',
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Clock size={14} color="var(--color-primary)" />
+                Live Mesh Event Log
+              </h4>
+              <button
+                type="button"
+                onClick={() => applyScenario('normal')}
+                style={{
+                  padding: '3px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border)',
+                  background: 'var(--bg-app)', color: 'var(--text-secondary)', fontSize: '11px', cursor: 'pointer',
+                  display: 'inline-flex', alignItems: 'center', gap: '4px'
+                }}
+              >
+                <RotateCcw size={11} /> Reset All Online
+              </button>
+            </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', overflowY: 'auto', maxHeight: '180px', fontSize: '10px', fontFamily: 'monospace' }}>
-              {liveRelayLogs.map((log, i) => (
-                <div key={i} style={{ background: 'rgba(0,0,0,0.3)', padding: '5px 8px', borderRadius: '4px', borderLeft: '2px solid var(--color-primary)' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', overflowY: 'auto', maxHeight: '220px', fontSize: '11px', fontFamily: 'monospace' }}>
+              {liveRelayLogs.map((log, idx) => (
+                <div key={idx} style={{
+                  background: 'var(--bg-app)',
+                  padding: '6px 8px',
+                  borderRadius: '4px',
+                  borderLeft: '2px solid var(--color-primary)',
+                  color: 'var(--text-primary)'
+                }}>
                   <span style={{ color: 'var(--text-muted)' }}>[{log.time}] </span>
-                  <span style={{ color: 'var(--text-primary)' }}>{log.text}</span>
+                  <span>{log.text}</span>
                 </div>
               ))}
             </div>
           </div>
-
         </div>
-
       </div>
 
-      {/* 3. Emergency Mesh Broadcast Terminal & Packet Audit Log */}
-      <div className="glass-panel" style={{ padding: '20px' }}>
-        <h3 style={{ fontSize: '16px', fontWeight: '800', color: '#fff', display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Send size={18} color="var(--color-primary)" />
-          Broadcast Emergency Message via Mesh Peer Swarm
+      {/* 4. Send Custom Emergency Message & Audit Trail */}
+      <div style={{
+        background: 'var(--bg-card)',
+        border: '1px solid var(--border)',
+        borderRadius: 'var(--radius-md)',
+        padding: '16px 20px',
+        boxShadow: 'var(--shadow-card)'
+      }}>
+        <h3 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <Send size={16} color="var(--color-primary)" />
+          Send Emergency Message Over Mesh
         </h3>
         <p style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>
-          Message will be encrypted, stored in local device buffer, and hopped across nearby participating phones until reaching an online satellite gateway.
+          Send your own alert to see it hop across the current online topology (and sync to any other open browser tabs).
         </p>
 
-        {/* Input Form */}
-        <form onSubmit={handleBroadcastMessage} style={{ display: 'flex', gap: '10px', marginTop: '14px', flexWrap: 'wrap' }}>
-          <select 
-            className="input-field" 
+        <form onSubmit={handleBroadcastMessage} style={{ display: 'flex', gap: '10px', marginTop: '12px', flexWrap: 'wrap' }}>
+          <select
             value={msgType}
-            onChange={e => setMsgType(e.target.value)}
-            style={{ width: '180px', fontSize: '12px' }}
+            onChange={(e) => setMsgType(e.target.value)}
+            style={{
+              padding: '8px 10px',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-app)',
+              color: 'var(--text-primary)',
+              fontSize: '13px'
+            }}
           >
-            <option value="EMERGENCY_SOS">🆘 Emergency SOS Alert</option>
-            <option value="HAZARD_REPORT">⚠️ Hazard Roadblock Report</option>
-            <option value="FAMILY_PING">👨‍👩‍👧 Family Safety Status</option>
-            <option value="SHELTER_INQUIRY">🏛️ Shelter Space Inquiry</option>
+            <option value="EMERGENCY_SOS">Emergency SOS</option>
+            <option value="HAZARD_REPORT">Hazard Report</option>
+            <option value="FAMILY_PING">Family Status</option>
           </select>
 
-          <input 
-            type="text" 
-            className="input-field" 
-            placeholder="Type emergency message (e.g. Trapped on 2nd floor, water rising, 3 people need boat evacuation)..."
+          <input
+            type="text"
+            placeholder="Type an emergency message (e.g. Trapped on 2nd floor, need boat)..."
             value={inputMsg}
-            onChange={e => setInputMsg(e.target.value)}
-            style={{ flex: 1, minWidth: '280px', fontSize: '12px' }}
+            onChange={(e) => setInputMsg(e.target.value)}
+            style={{
+              flex: 1,
+              minWidth: '240px',
+              padding: '8px 12px',
+              borderRadius: 'var(--radius-sm)',
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-app)',
+              color: 'var(--text-primary)',
+              fontSize: '13px'
+            }}
           />
 
-          <button 
-            type="submit" 
-            className="btn-primary" 
-            disabled={isBroadcasting}
-            style={{ minWidth: '160px', justifyContent: 'center' }}
+          <button
+            type="submit"
+            style={{
+              padding: '8px 16px',
+              borderRadius: 'var(--radius-sm)',
+              border: 'none',
+              background: 'var(--color-primary)',
+              color: '#fff',
+              fontSize: '13px',
+              fontWeight: '600',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
+            }}
           >
-            <Send size={15} />
-            <span>{isBroadcasting ? 'Relaying via Mesh...' : 'Broadcast to Mesh'}</span>
+            <Send size={14} /> Send via Mesh
           </button>
         </form>
 
-        {/* Messages Stream with 4-Stage Lifecycle: Queued -> Relayed -> Delivered -> Acknowledged */}
-        <div style={{ marginTop: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-          <h4 style={{ fontSize: '13px', fontWeight: '700', color: 'var(--text-muted)' }}>
-            MESH PACKET RELAY AUDIT TRAIL (STORE-AND-FORWARD BUFFER)
-          </h4>
-
-          {meshMessages.map(msg => {
+        {/* Packet Audit Trail */}
+        <div style={{ marginTop: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          {meshMessages.map((msg) => {
             const isAck = msg.status === 'ACKNOWLEDGED';
             const isDelivered = msg.status === 'DELIVERED';
-            const isRelayed = msg.status === 'RELAYED';
-
-            let statusColor = 'var(--text-muted)';
-            if (isAck) statusColor = 'var(--color-success)';
-            else if (isDelivered) statusColor = 'var(--color-primary)';
-            else if (isRelayed) statusColor = 'var(--color-warning)';
-
             return (
-              <div 
+              <div
                 key={msg.id}
                 style={{
-                  background: 'rgba(0,0,0,0.3)',
-                  border: `1px solid ${isAck ? 'rgba(5, 255, 176, 0.3)' : 'var(--border-muted)'}`,
-                  borderRadius: '10px',
-                  padding: '14px',
+                  background: 'var(--bg-app)',
+                  border: `1px solid ${isAck ? 'var(--color-success-border)' : 'var(--border)'}`,
+                  borderRadius: 'var(--radius-sm)',
+                  padding: '12px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: '8px'
+                  gap: '6px'
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <span style={{ 
-                      fontSize: '10px', 
-                      fontWeight: '800', 
-                      padding: '2px 8px', 
-                      borderRadius: '4px',
-                      background: statusColor === 'var(--color-success)' ? 'rgba(5, 255, 176, 0.2)' : 'rgba(245, 166, 35, 0.2)',
-                      color: statusColor
+                    <span style={{
+                      fontSize: '10px',
+                      fontWeight: '700',
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      background: isAck ? 'var(--color-success-bg)' : isDelivered ? 'var(--color-info-bg)' : 'var(--color-warning-bg)',
+                      color: isAck ? 'var(--color-success)' : isDelivered ? 'var(--color-primary)' : 'var(--color-warning)'
                     }}>
                       {msg.status}
                     </span>
-                    <strong style={{ fontSize: '13px', color: '#fff' }}>{msg.senderName}</strong>
+                    <strong style={{ fontSize: '13px', color: 'var(--text-primary)' }}>{msg.senderName}</strong>
                     <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>({msg.type})</span>
                   </div>
-
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    Packet ID: <strong>{msg.id}</strong> | Hops: <strong>{msg.hops}</strong> | TTL: <strong>{msg.ttl}</strong> | {new Date(msg.timestamp).toLocaleTimeString()}
+                    {msg.id} • {msg.hops} hops • TTL {msg.ttl} • {new Date(msg.timestamp).toLocaleTimeString()}
                   </div>
                 </div>
 
-                {/* Decrypted Content */}
-                <div style={{ fontSize: '13px', color: 'var(--text-primary)', background: 'rgba(255,255,255,0.03)', padding: '10px 12px', borderRadius: '6px' }}>
-                  {msg.decryptedText}
+                <div style={{ fontSize: '13px', color: 'var(--text-primary)' }}>{msg.decryptedText}</div>
+
+                <div style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                  <strong>Path:</strong> {msg.hopTrail.join(' → ')}
                 </div>
 
-                {/* Hop Trail Progression */}
-                <div style={{ fontSize: '11px', color: 'var(--color-secondary)' }}>
-                  📍 <strong>Relay Hop Chain:</strong> {msg.hopTrail.join(' ➔ ')}
-                </div>
-
-                {/* Gateway Acknowledged Signature */}
                 {msg.ackSignature && (
-                  <div style={{ fontSize: '10px', color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <div style={{ fontSize: '11px', color: 'var(--color-success)', display: 'flex', alignItems: 'center', gap: '5px' }}>
                     <CheckCircle2 size={12} />
-                    Verified Delivery Receipt: <strong>{msg.ackSignature}</strong> (Signed by Coast Guard Starlink Base)
+                    <span>Signed Gateway Receipt: <strong>{msg.ackSignature}</strong></span>
                   </div>
                 )}
               </div>
@@ -805,6 +1077,24 @@ export default function OfflineMeshNetwork({
         </div>
       </div>
 
+      {/* Delivery Notice */}
+      <div style={{
+        background: 'var(--color-warning-bg)',
+        border: '1px solid var(--color-warning-border)',
+        borderRadius: 'var(--radius-sm)',
+        padding: '10px 14px',
+        display: 'flex',
+        gap: '10px',
+        alignItems: 'center',
+        fontSize: '12px',
+        color: 'var(--text-secondary)'
+      }}>
+        <AlertTriangle size={16} color="var(--color-warning)" style={{ flexShrink: 0 }} />
+        <span>
+          <strong style={{ color: 'var(--text-primary)' }}>Mesh Delivery Note:</strong>{' '}
+          Peer-to-peer mesh delivery depends on at least one unbroken chain of nearby devices reaching an online gateway. When the chain breaks, packets buffer locally until a link is restored.
+        </span>
+      </div>
     </div>
   );
 }

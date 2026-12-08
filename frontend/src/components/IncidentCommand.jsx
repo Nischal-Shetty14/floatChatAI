@@ -18,7 +18,7 @@ function IncidentCommand({ telemetryData, onRefreshTelemetry }) {
       threshold: 'Pressure Δ > 3.0 σ',
       mlRiskScore: 96,
       remediationSteps: [
-        'Automated Twilio Tsunami Emergency SMS Alert dispatched to Coastal Disaster Management Authority.',
+        'Automated Twilio tsunami emergency SMS alert dispatched to Coastal Disaster Management Authority.',
         'Issue immediate Coastal Evacuation Sirens for Sector 4 (Estimated Wave Arrival: 35 mins).',
         'Trigger Deep-Sea Bottom Pressure Recorder high-frequency sampling (1 Hz).'
       ]
@@ -94,7 +94,7 @@ function IncidentCommand({ telemetryData, onRefreshTelemetry }) {
                 threshold: 'Tsunami Risk > 70%',
                 mlRiskScore: data.disasterInfo.tsunamiRiskPercentage,
                 remediationSteps: [
-                  'Automated Twilio Tsunami Emergency SMS Alert dispatched.',
+                  'Automated Twilio tsunami emergency SMS alert dispatched.',
                   `Coastal ETA: ${data.disasterInfo.coastalEtaMinutes} minutes. Activate Harbor Tide Gates.`,
                   'Notify National Tsunami Warning Center (NTWC).'
                 ]
@@ -140,7 +140,7 @@ function IncidentCommand({ telemetryData, onRefreshTelemetry }) {
           threshold: 'Tsunami Pressure Delta > 3.5 σ',
           mlRiskScore: 98,
           remediationSteps: [
-            'Twilio Emergency Tsunami SMS Alert dispatched to coastal defense.',
+            'Twilio emergency tsunami SMS alert dispatched to coastal defense.',
             `Predicted Coastal Wave Impact: ${data.disasterInfo?.coastalEtaMinutes || 38} minutes.`,
             'Execute immediate coastal evacuation protocol.'
           ]
@@ -181,7 +181,7 @@ function IncidentCommand({ telemetryData, onRefreshTelemetry }) {
           threshold: 'Flood Hazard > 80%',
           mlRiskScore: 88,
           remediationSteps: [
-            'Twilio Coastal Flood Emergency SMS Alert dispatched.',
+            'Twilio coastal flood emergency SMS alert dispatched.',
             'Deploy automated flood barrier shields in low-lying harbors.',
             'Issue flash flood warning for coastal residential sectors.'
           ]
@@ -237,7 +237,7 @@ function IncidentCommand({ telemetryData, onRefreshTelemetry }) {
       if (data.success) {
         setFeedback({ type: 'success', text: `SMS Emergency Alert dispatched to technicians! (ID: ${data.sid})` });
       } else {
-        setFeedback({ type: 'error', text: `SMS Alert Notice: ${data.error || 'Check Twilio setup'}` });
+        setFeedback({ type: 'error', text: `SMS Alert Notice: ${data.error || 'Check Twilio SMS setup'}` });
       }
     } catch (err) {
       setFeedback({ type: 'error', text: 'Failed to dispatch SMS' });
@@ -298,7 +298,7 @@ function IncidentCommand({ telemetryData, onRefreshTelemetry }) {
         <div className={`alert-banner ${feedback.type === 'success' ? 'banner-success' : 'banner-error'}`}>
           {feedback.type === 'success' ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
           <span>{feedback.text}</span>
-          <button onClick={() => setFeedback(null)} className="close-btn">×</button>
+          <button type="button" aria-label="Close notification" onClick={() => setFeedback(null)} className="close-btn">×</button>
         </div>
       )}
 

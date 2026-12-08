@@ -29,7 +29,6 @@ export default function DisasterAlertsNav({
   const [isNavigating, setIsNavigating] = useState(false);
   const [navigationStep, setNavigationStep] = useState(0);
   const [etaRemainingMins, setEtaRemainingMins] = useState(24);
-  const [selectedLanguage, setSelectedLanguage] = useState('en');
 
   // Set default shelter when loaded
   useEffect(() => {
@@ -37,142 +36,6 @@ export default function DisasterAlertsNav({
       setSelectedShelter(shelters[0]);
     }
   }, [shelters, selectedShelter]);
-
-  // Multilingual Guidance Strings
-  const TRANSLATIONS = {
-    en: {
-      tsunamiTitle: 'Tsunami Early Warning Protocol',
-      tsunamiSteps: [
-        'Move immediately to high ground (+30m elevation or 3km inland).',
-        'Do NOT visit the shore to observe receding water or ocean troughs.',
-        'Follow designated high-elevation safe corridors—avoid coastal highways.'
-      ],
-      cycloneTitle: 'Supercyclone Life-Safety Protocol',
-      cycloneSteps: [
-        'Seek shelter in reinforced Cat-5 concrete facilities.',
-        'Fasten heavy storm shutters and disconnect electrical mains.',
-        'Remain in interior windowless rooms during eye-wall passage.'
-      ],
-      floodTitle: 'Flash Flood & Inundation Protocol',
-      floodSteps: [
-        'Never walk or drive across flooded roads (15cm can knock down adults).',
-        'Evacuate horizontally towards high ridge terrain immediately.',
-        'Turn off gas lines and avoid touching submerged power outlets.'
-      ],
-      quakeTitle: 'Earthquake & Aftershock Protocol',
-      quakeSteps: [
-        'Drop, Cover, and Hold On under sturdy furniture.',
-        'Stay clear of glass facades, chimneys, and exterior walls.',
-        'Evacuate compromised structures once primary shaking ceases.'
-      ]
-    },
-    hi: {
-      tsunamiTitle: 'सुनामी पूर्व चेतावनी निर्देशिका',
-      tsunamiSteps: [
-        'तुरंत ऊंचे स्थानों (30 मीटर से ऊपर या तट से 3 किमी दूर) पर जाएं।',
-        'समुद्र के पीछे हटते पानी को देखने के लिए तट के पास कभी न जाएं।',
-        'निर्दिष्ट ऊंचे सुरक्षा गलियारों का ही उपयोग करें।'
-      ],
-      cycloneTitle: 'चक्रवात जीवन-सुरक्षा प्रोटोकॉल',
-      cycloneSteps: [
-        'मजबूत कंक्रीट आश्रय में शरण लें।',
-        'बिजली और गैस की मुख्य लाइन बंद कर दें।',
-        'खिड़कियों से दूर आंतरिक कमरों में सुरक्षित रहें।'
-      ],
-      floodTitle: 'बाढ़ एवं जलभराव सुरक्षा निर्देशिका',
-      floodSteps: [
-        'बहते बाढ़ के पानी में कभी न चलें या गाड़ी न चलाएं।',
-        'तत्काल ऊंचे टीलों व सुरक्षित आश्रयों की ओर बढ़ें।',
-        'डूबे हुए बिजली के खंभों व तारों से दूर रहें।'
-      ],
-      quakeTitle: 'भूकंप एवं पश्चात्-कंपन सुरक्षा',
-      quakeSteps: [
-        'झुकें, ढकें और मजबूती से पकड़ें (Drop, Cover & Hold On)।',
-        'कांच और बाहरी दीवारों से दूर रहें।',
-        'झटके रुकने के बाद सुरक्षित खुले स्थान पर निकलें।'
-      ]
-    },
-    ta: {
-      tsunamiTitle: 'சுனாமி முன்னெச்சரிக்கை வழிகாட்டுதல்',
-      tsunamiSteps: [
-        'உடனடியாக உயரமான இடங்களுக்கு (+30 மீட்டர் அல்லது 3 கி.மீ உட்செல்லவும்) செல்லவும்.',
-        'கடல் உள்வாங்குவதை வேடிக்கை பார்க்க கடற்கரைக்குச் செல்ல வேண்டாம்.',
-        'பாதுகாப்பான ஒதுக்கப்பட்ட பாதைகளைப் பின்பற்றவும்.'
-      ],
-      cycloneTitle: 'புயல் பாதுகாப்பு நெறிமுறை',
-      cycloneSteps: [
-        'பலப்படுத்தப்பட்ட கான்கிரீட் முகாம்களில் தஞ்சம் புகவும்.',
-        'மின்சாரம் மற்றும் எரிவாயு இணைப்புகளைத் துண்டிக்கவும்.',
-        'ஜன்னல்களுக்கு அப்பால் உட்புற அறைகளில் பாதுகாப்பாக இருக்கவும்.'
-      ],
-      floodTitle: 'வெள்ள அபாய பாதுகாப்பு',
-      floodSteps: [
-        'வெள்ள நீரில் ஒருபோதும் நடக்கவோ வாகனம் ஓட்டவோ வேண்டாம்.',
-        'உடனடியாக மேட்டு நிலங்களுக்கு செல்லவும்.',
-        'நீரில் மூழ்கிய மின்கம்பிகளைத் தொடாதீர்கள்.'
-      ],
-      quakeTitle: 'நிலநடுக்க பாதுகாப்பு நெறிமுறைகள்',
-      quakeSteps: [
-        'குனிந்து, மறைந்து, பிடித்துக் கொள்ளுங்கள் (Drop, Cover, Hold).',
-        'கண்ணாடி மற்றும் இடிந்து விழும் பொருட்களிலிருந்து விலகியிருங்கள்.',
-        'அதிர்வு நின்றவுடன் பாதுகாப்பான திறந்தவெளிக்குச் செல்லவும்.'
-      ]
-    },
-    bn: {
-      tsunamiTitle: 'সুনামি প্রাথমিক সতর্কতা নির্দেশিকা',
-      tsunamiSteps: [
-        'অবিলম্বে উচ্চ ভূমিতে (+৩০ মিটার বা ৩ কিমি অভ্যন্তরে) সরে যান।',
-        'সমুদ্রের নেমে যাওয়া পানি দেখতে তীরের দিকে যাবেন না।',
-        'উপকূলীয় মহাসড়ক এড়িয়ে নিরাপদ উচ্চ করিডোর অনুসরণ করুন।'
-      ],
-      cycloneTitle: 'ঘূর্ণিঝড় সুরক্ষা নির্দেশিকা',
-      cycloneSteps: [
-        'পাকা কংক্রিট আশ্রয়কেন্দ্রে আশ্রয় নিন।',
-        'বিদ্যুৎ ও গ্যাস সংযোগ বন্ধ রাখুন।',
-        'জানালাবিহীন নিরাপদ ভেতরের ঘরে অবস্থান করুন।'
-      ],
-      floodTitle: 'বন্যা ও আকস্মিক প্লাবন নির্দেশিকা',
-      floodSteps: [
-        'প্লাবিত পানির মধ্য দিয়ে হাঁটবেন বা গাড়ি চালাবেন না।',
-        'অবিলম্বে উঁচু শৈলশিরার দিকে চলে যান।',
-        'বিদ্যুতের খুঁটি ও তার থেকে দূরে থাকুন।'
-      ],
-      quakeTitle: 'ভূমিকম্প সুরক্ষা প্রোটোকল',
-      quakeSteps: [
-        'নিচু হয়ে কোনো শক্ত কিছুর নিচে আশ্রয় নিন (Drop, Cover, Hold)।',
-        'কাচের জানালা ও দেওয়াল থেকে দূরে থাকুন।',
-        'কম্পন থামার পর খোলা জায়গায় বেরিয়ে আসুন।'
-      ]
-    },
-    es: {
-      tsunamiTitle: 'Protocolo de Alerta Temprana de Tsunami',
-      tsunamiSteps: [
-        'Evacuar inmediatamente a terrenos altos (+30m de elevación o 3 km tierra adentro).',
-        'NO se acerque a la costa a observar el retroceso del agua marina.',
-        'Siga los corredores de evacuación seguros designados.'
-      ],
-      cycloneTitle: 'Protocolo de Seguridad para Ciclones',
-      cycloneSteps: [
-        'Busque refugio en instalaciones de hormigón reforzado Cat-5.',
-        'Cierre persianas contra tormentas y desconecte el suministro eléctrico.',
-        'Permanezca en habitaciones interiores lejos de ventanas.'
-      ],
-      floodTitle: 'Protocolo para Inundaciones Repentinas',
-      floodSteps: [
-        'Nunca camine ni conduzca por carreteras inundadas.',
-        'Evacúe inmediatamente hacia terrenos elevados y crestas.',
-        'Evite tocar tomas de corriente o cables sumergidos.'
-      ],
-      quakeTitle: 'Protocolo para Terremotos y Réplicas',
-      quakeSteps: [
-        'Agáchese, Cúbrase y Sujétese bajo muebles resistentes.',
-        'Manténgase alejado de fachadas de vidrio y paredes exteriores.',
-        'Evacúe estructuras comprometidas una vez que cese el temblor.'
-      ]
-    }
-  };
-
-  const currentLangTexts = TRANSLATIONS[selectedLanguage] || TRANSLATIONS.en;
 
   // Map coordinate conversion helper (tactical viewport)
   // Bounding Box: lat 13.02 to 13.12, lng 80.14 to 80.26
@@ -283,27 +146,7 @@ export default function DisasterAlertsNav({
               </select>
             </div>
 
-            {/* Language Selector */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Instructions Language:</span>
-              {['en', 'hi', 'ta', 'bn', 'es'].map(lang => (
-                <button
-                  key={lang}
-                  onClick={() => setSelectedLanguage(lang)}
-                  style={{
-                    padding: '3px 8px',
-                    fontSize: '11px',
-                    borderRadius: '4px',
-                    border: selectedLanguage === lang ? '1px solid var(--color-primary)' : '1px solid var(--border-muted)',
-                    background: selectedLanguage === lang ? 'rgba(0, 242, 254, 0.2)' : 'transparent',
-                    color: selectedLanguage === lang ? 'var(--color-primary)' : 'var(--text-secondary)',
-                    cursor: 'pointer'
-                  }}
-                >
-                  {lang.toUpperCase()}
-                </button>
-              ))}
-            </div>
+
           </div>
         </div>
 
@@ -810,16 +653,16 @@ export default function DisasterAlertsNav({
               })}
             </div>
 
-            {/* Multilingual Protocol Card */}
+            {/* Safety protocol card */}
             <div style={{ marginTop: 'auto', background: 'rgba(255, 71, 114, 0.08)', border: '1px solid rgba(255, 71, 114, 0.25)', borderRadius: '8px', padding: '12px' }}>
               <div style={{ fontSize: '12px', fontWeight: '700', color: 'var(--color-danger)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <AlertOctagon size={14} />
-                {currentLangTexts.tsunamiTitle}
+                Tsunami Early Warning Protocol
               </div>
               <ul style={{ paddingLeft: '18px', marginTop: '6px', fontSize: '11px', color: 'var(--text-secondary)', lineHeight: '1.5' }}>
-                {currentLangTexts.tsunamiSteps.map((step, i) => (
-                  <li key={i}>{step}</li>
-                ))}
+                <li>Move immediately to high ground (+30 m elevation or 3 km inland).</li>
+                <li>Do not visit the shore to observe receding water or ocean troughs.</li>
+                <li>Follow designated high-elevation safe corridors; avoid coastal highways.</li>
               </ul>
             </div>
 

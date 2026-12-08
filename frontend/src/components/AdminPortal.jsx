@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Users, Send, ShieldAlert, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { authHeaders } from '../utils/authClient';
 import { ROLE_LABELS } from '../utils/roles';
+import ScenarioSmsComposer from './ScenarioSmsComposer';
 
 const DEFAULT_MESSAGE = 'Coastal emergency alert. Move away from the shore to high ground or a verified shelter now. Do not wait to watch the water.';
 
@@ -10,12 +11,13 @@ export default function AdminPortal() {
   const [history, setHistory] = useState([]);
   const [status, setStatus] = useState(null);
   const [message, setMessage] = useState(DEFAULT_MESSAGE);
-  const [channels, setChannels] = useState({ sms: true, whatsapp: true });
+  const [channels, setChannels] = useState({ whatsapp: true });
   const [testPhone, setTestPhone] = useState('');
   const [managerForm, setManagerForm] = useState({ fullName: '', username: '', phone: '', password: '' });
   const [feedback, setFeedback] = useState(null);
   const [results, setResults] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [showScenarioSms, setShowScenarioSms] = useState(false);
 
   const load = async () => {
     try {
@@ -43,7 +45,7 @@ export default function AdminPortal() {
     setFeedback(null);
     setResults([]);
     if (selectedChannels.length === 0) {
-      setFeedback({ type: 'error', text: 'Choose SMS, WhatsApp, or both.' });
+      setFeedback({ type: 'error', text: 'Choose WhatsApp for this broadcast.' });
       return;
     }
     if (testOnly && !testPhone.trim()) {
@@ -63,7 +65,7 @@ export default function AdminPortal() {
       });
       const data = await response.json();
       if (!response.ok) {
-        setFeedback({ type: 'error', text: data.error || 'Twilio did not send the alert.' });
+        setFeedback({ type: 'error', text: data.error || 'The messaging provider did not accept the alert.' });
         return;
       }
       setResults(data.results || []);
@@ -71,8 +73,8 @@ export default function AdminPortal() {
       setFeedback({
         type: failed ? 'error' : 'success',
         text: failed
-          ? `Twilio accepted ${data.delivered} message(s) and rejected ${failed}. Read the error on each row. Nothing is marked sent unless Twilio accepted it.`
-          : `Twilio accepted all ${data.delivered} message(s). Status "queued" or "sent" means Twilio has the message. Check the phone.`
+          ? `Providers accepted ${data.delivered} message(s) and rejected ${failed}. Read each row for the provider result.`
+          : `Providers accepted all ${data.delivered} message(s). Acceptance means processing started, not that delivery is confirmed.`
       });
       load();
     } catch {
@@ -115,13 +117,21 @@ export default function AdminPortal() {
         </div>
         <h2 style={{ fontSize: '24px', marginTop: '6px' }}>Users and phone alerts</h2>
         <p style={{ color: 'var(--text-secondary)', fontSize: '13px', maxWidth: '760px', lineHeight: 1.6 }}>
-          Registered citizens are stored in the local SQLite database. This button asks Twilio to deliver the message to every citizen mobile number, by SMS and WhatsApp. A row is successful only when Twilio accepts it.
+          Registered users are stored in the local SQLite database. Scenario SMS uses selected disaster data and Twilio. The separate broadcast below remains for WhatsApp.
         </p>
         <div style={{ display: 'flex', gap: '18px', marginTop: '12px', fontSize: '13px' }}>
-          <span>SMS: {status?.twilioSmsReady ? 'ready' : 'missing credentials'}</span>
+          <span>Twilio SMS: {status?.twilioSmsConfigured ? 'credentials present' : 'configuration incomplete'}</span>
           <span>WhatsApp: {status?.twilioWhatsappReady ? 'ready' : 'missing sender'}</span>
           <span>Gemini chat: {status?.geminiConfigured ? 'key loaded' : 'paste the key in backend/secrets'}</span>
         </div>
+      </div>
+
+      <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><ShieldAlert size={18} /> Scenario-based Twilio SMS</h3>
+        <p style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+          Choose a cyclone or coastal alert, review its custom SMS, and send it to the phone number on your administrator account. You can edit the number before sending.
+        </p>
+        <button type="button" className="btn-primary" onClick={() => setShowScenarioSms(true)}>Choose scenario and send SMS</button>
       </div>
 
       {feedback && (
@@ -132,20 +142,19 @@ export default function AdminPortal() {
       )}
 
       <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-        <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Send size={18} /> Alert every registered citizen</h3>
+        <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Send size={18} /> WhatsApp broadcast</h3>
         <p style={{ fontSize: '12px', color: 'var(--text-muted)', lineHeight: 1.5 }}>
-          Paste Twilio values in <code>backend/secrets/twilio.json</code> before sending. Trial accounts can SMS only numbers verified in the Twilio console. WhatsApp sandbox numbers must join the sandbox from the WhatsApp app first. This will text {citizens.length} citizen {citizens.length === 1 ? 'number' : 'numbers'}.
+          Twilio WhatsApp uses its separate WhatsApp configuration; sandbox numbers must join the sandbox first. This will contact {citizens.length} citizen {citizens.length === 1 ? 'number' : 'numbers'}.
         </p>
         <textarea className="input-field" rows={4} value={message} onChange={(e) => setMessage(e.target.value)} />
         <div style={{ display: 'flex', gap: '16px', fontSize: '14px' }}>
-          <label><input type="checkbox" checked={channels.sms} onChange={() => toggleChannel('sms')} /> SMS</label>
           <label><input type="checkbox" checked={channels.whatsapp} onChange={() => toggleChannel('whatsapp')} /> WhatsApp</label>
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
           <input className="input-field" style={{ minWidth: '240px' }} placeholder="Test number, e.g. 9876543210" value={testPhone} onChange={(e) => setTestPhone(e.target.value)} />
           <button className="btn-secondary" type="button" disabled={busy} onClick={() => sendAlert(true)}>Send test to this number</button>
           <button className="btn-primary" type="button" disabled={busy} onClick={() => sendAlert(false)}>
-            {busy ? 'Contacting Twilio...' : `Alert all ${citizens.length} citizens`}
+            {busy ? 'Contacting messaging providers...' : `Alert all ${citizens.length} citizens`}
           </button>
         </div>
         {results.length > 0 && (
@@ -155,7 +164,7 @@ export default function AdminPortal() {
                 <th style={{ padding: '8px' }}>Name</th>
                 <th style={{ padding: '8px' }}>Phone</th>
                 <th style={{ padding: '8px' }}>Channel</th>
-                <th style={{ padding: '8px' }}>Twilio result</th>
+                <th style={{ padding: '8px' }}>Provider result</th>
               </tr>
             </thead>
             <tbody>
@@ -173,6 +182,8 @@ export default function AdminPortal() {
           </table>
         )}
       </div>
+
+      {showScenarioSms && <ScenarioSmsComposer onClose={() => { setShowScenarioSms(false); load(); }} />}
 
       <div className="glass-panel" style={{ padding: '20px' }}>
         <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}><Users size={18} /> Everyone in the database</h3>
@@ -212,7 +223,7 @@ export default function AdminPortal() {
         </form>
 
         <div className="glass-panel" style={{ padding: '20px' }}>
-          <h3 style={{ marginBottom: '10px' }}>Recent Twilio attempts</h3>
+          <h3 style={{ marginBottom: '10px' }}>Recent messaging attempts</h3>
           {history.length === 0 && <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>No alerts have been sent yet.</p>}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '280px', overflow: 'auto' }}>
             {history.map((item) => (

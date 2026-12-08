@@ -63,6 +63,8 @@ npm run dev
 - **Frontend**: Runs at [http://localhost:3000](http://localhost:3000)
 - **Backend API**: Runs at [http://localhost:5001/api](http://localhost:5001/api)
 
+When the dashboard loads, it fetches recent Argovis profiles for the Indian Ocean and saves their measurements locally. The sync refreshes at most once every 30 minutes. Argovis works without an API key; adding `ARGOVIS_API_KEY` can increase available request quota. If Argovis is unavailable, the dashboard keeps showing saved telemetry and displays a refresh warning.
+
 ---
 
 ## Configuration & Environment

@@ -3,7 +3,7 @@ import {
   LayoutDashboard, UploadCloud, RefreshCw, Info,
   Database, Brain, PhoneCall, Activity, Compass,
   AlertTriangle, Building2, Radio, Users, ShieldAlert,
-  LogOut, Waves, Key, Lock, Server, ChevronDown, ChevronRight
+  LogOut, Waves, Globe, Key, Lock, Server, ChevronDown, ChevronRight
 } from 'lucide-react';
 import { authHeaders } from '../utils/authClient';
 import { ROLE_LABELS } from '../utils/roles';
@@ -97,6 +97,9 @@ export default function Sidebar({
         <div className="sidebar-section-label">Ocean Monitoring</div>
 
         <NavItem tab="dashboard" icon={Waves} label="Buoy Telemetry" badge={alertCount} />
+        {can('ocean-comparison') && (
+          <NavItem tab="ocean-comparison" icon={Globe} label="Ocean Comparison" />
+        )}
         {can('ml-anomaly') && (
           <NavItem tab="ml-anomaly" icon={Brain} label="ML Anomaly Detection"
             badge={0}

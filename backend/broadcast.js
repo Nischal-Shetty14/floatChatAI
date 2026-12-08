@@ -1,24 +1,20 @@
 import { listCitizenRecipients, normalizePhone, recordAlert } from './db.js';
-import { getTwilioConfigStatus, sendLiveAlert } from './twilioService.js';
+import { getTwilioSmsConfigurationStatus, getTwilioWhatsAppStatus, sendTwilioSms, sendTwilioWhatsApp } from './twilioService.js';
 
 function assertChannelsReady(channels) {
-  const twilio = getTwilioConfigStatus();
-  if (!twilio.accountReady) {
-    const error = new Error('Twilio is not configured. Paste accountSid and authToken into backend/secrets/twilio.json. Nothing was sent.');
-    error.status = 400;
-    error.twilio = twilio;
-    throw error;
-  }
+  const twilioSms = getTwilioSmsConfigurationStatus();
+  const twilioWhatsApp = getTwilioWhatsAppStatus();
   const missing = [];
-  if (channels.includes('sms') && !twilio.smsReady) missing.push('smsFromNumber');
-  if (channels.includes('whatsapp') && !twilio.whatsappReady) missing.push('whatsappFromNumber');
+  if (channels.includes('sms') && !twilioSms.smsConfigured) {
+    missing.push('TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER, and TWILIO_STATUS_CALLBACK_URL');
+  }
+  if (channels.includes('whatsapp') && !twilioWhatsApp.whatsappReady) missing.push('Twilio WhatsApp credentials/sender');
   if (missing.length) {
-    const error = new Error(`Twilio is missing ${missing.join(' and ')} in backend/secrets/twilio.json. Nothing was sent.`);
+    const error = new Error(`Messaging configuration is missing: ${missing.join('; ')}. Nothing was sent.`);
     error.status = 400;
-    error.twilio = twilio;
     throw error;
   }
-  return twilio;
+  return { twilioSms, twilioWhatsApp };
 }
 
 function cleanChannels(channels) {
@@ -52,31 +48,28 @@ async function deliver(recipients, message, channels) {
   const results = [];
   for (const person of recipients) {
     for (const channel of channels) {
-      const result = await sendLiveAlert({
-        to: person.phone,
-        message,
-        channel,
-        recipientName: person.fullName
-      });
+      const result = channel === 'sms'
+        ? await sendTwilioSms({ to: person.phone, message, recipientName: person.fullName })
+        : await sendTwilioWhatsApp({ to: person.phone, message, recipientName: person.fullName });
       recordAlert({
         message,
         channel,
         recipientPhone: person.phone,
         recipientName: person.fullName,
-        status: result.status,
+        status: result.status || result.twilioStatus || result.deliveryStatus || 'failed',
         providerSid: result.sid,
         errorMessage: result.error,
-        mode: result.mode
+        mode: result.mode || (channel === 'sms' ? 'TWILIO_SMS' : 'TWILIO_WHATSAPP')
       });
       results.push({
         name: person.fullName,
         phone: person.phone,
         channel,
         success: result.success,
-        status: result.status,
+        status: result.status || result.twilioStatus || result.deliveryStatus || 'failed',
         sid: result.sid,
         error: result.error,
-        mode: result.mode
+        mode: result.mode || (channel === 'sms' ? 'TWILIO_SMS' : 'TWILIO_WHATSAPP')
       });
       await new Promise((resolve) => setTimeout(resolve, 150));
     }

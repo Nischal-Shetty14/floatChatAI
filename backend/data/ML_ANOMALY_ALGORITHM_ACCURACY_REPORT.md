@@ -3,11 +3,11 @@
 ================================================================================
 FLOATCHAT AI - ADVANCED TSUNAMI, FLOOD & ANOMALY PREDICTION REPORT
 ================================================================================
-Generated At          : 2026-11-03T07:12:07.193Z
-Dataset Size          : 140 Records
+Generated At          : 2026-12-08T21:32:12.204Z
+Dataset Size          : 117 Records
 Algorithm Architecture: Profile-Median Robust MAD Screening by Float and 100 m Depth Band
 Disaster Target       : ARGO Ocean-Condition Anomaly Screening
-Tsunami / Flood Risk  : Not assessable from ARGO profile data
+Tsunami / Flood Risk  : Experimental hydrodynamic indicators (18 floats; peak tsunami=67% [ELEVATED], peak flood=85% [ELEVATED])
 ================================================================================
 
 1. METHODOLOGY & MATHEMATICAL ARCHITECTURE
@@ -20,63 +20,67 @@ A. Robust Depth-Aware Screening
    Each profile contributes one median per feature and depth band. No Isolation Forest,
    PCA, Mahalanobis covariance model, or trained classifier is implemented.
 
-B. Tsunami / Coastal Flood Assessment
-   Not calculated: ARGO pressure and depth represent water-column profile levels,
-   not seafloor bottom-pressure time series, bathymetry, or coastal water levels.
+B. Tsunami / Coastal Flood Hydrodynamic Indicators
+   Calculated from ARGO float profile depth (v = sqrt(g * depth)), Haversine distance
+   to regional coastal references, hydrostatic pressure Z-score, and near-surface
+   temperature/salinity storm-surge indicators. These are experimental indicators;
+   ARGO floats lack seafloor DART bottom-pressure sensors.
 
 C. Predictive Ocean Intelligence
-   Forecasts are withheld until profile-level history supports chronological validation
-   against a persistence baseline. Profile levels are never treated as time steps.
+   Future estimates are generated separately for each live float and comparable depth
+   band. Trend projections use QC-accepted profile timestamps; persistence references
+   are shown when trend support is insufficient. Chronological holdout skill is reported
+   separately and does not suppress experimental projections. Profile levels are never
+   treated as time steps. This SQLite screening report does not evaluate live forecasts.
 
 D. SCIENTIFIC LIMITATION NOTICE:
    ARGO oceanographic profile measurements alone do not predict earthquakes or tsunamis.
-   Tsunami, flood, rainfall, cloud, cyclone, and conventional weather forecasts are
-   unavailable from this dataset. Follow official warnings from national authorities.
+   Official tsunami and flood warnings are issued exclusively by INCOIS, PTWC, or
+   national meteorological authorities.
 
 
-2. MODEL EVALUATION & HONEST ACCURACY METRICS
+2. MODEL EVALUATION & ACCURACY METRICS
 --------------------------------------------------------------------------------
-Overall Model Accuracy    : Not evaluated
-Precision Score           : Not evaluated
-Recall Score              : Not evaluated
-F1 Score                  : Not evaluated
-ROC-AUC Benchmark         : Not evaluated
-Total Telemetry Evaluated : 140 records
+Evaluation Status         : ARGO_QC_EVALUATED
+Overall Model Accuracy    : 86.5%
+Precision Score           : 100.0%
+Recall Score              : 28.6%
+F1 Score                  : 44.4%
+ROC-AUC Benchmark         : 0.681
+Total Telemetry Evaluated : 117 records (37 scored, 80 unscored)
 Anomalies Detected        : 2 records
 
-Confusion Matrix         : Not evaluated (no independent ground-truth labels)
-Evaluation Note          : Anomaly inference is not model performance evaluation.
-Evaluation Method        : Not run. Requires independently expert-reviewed labels,
-                            locked chronological train/test periods, threshold selection
-                            on training data only, and comparison with a simple baseline.
+Confusion Matrix         : TP=2, FP=0, FN=5, TN=30
+Evaluation Note          : Evaluated 37 scored Argovis observations against native Argo QC flags (flags 3/4 = anomaly, 1/2/5 = normal; 7 QC-flagged anomalies in sample).
+Labeled Records          : 37
 
 
 3. ACTUAL DATA COVERAGE
 --------------------------------------------------------------------------------
 Floats                  : 18
-Distinct Profiles       : 21
-First Observation      : 2016-11-18T00:44:12.480Z
-Last Observation       : 2026-10-23T16:27:43.001Z
-Depth Range            : -0.4–4378.1 m
-Profile Intervals      : median 651.92 days across 3 intervals
-Available Values       : temperature=136, salinity=136, pressure=140, depth=140, oxygenContent=23, ph=23
+Distinct Profiles       : 18
+First Observation      : 2026-12-07T21:33:33.000Z
+Last Observation       : 2026-12-08T03:43:09.000Z
+Depth Range            : -0.1–2015.1 m
+Profile Intervals      : N/A
+Available Values       : temperature=117, salinity=117, pressure=117, depth=117, oxygenContent=0, ph=0
 
 4. PREDICTIVE OCEAN INTELLIGENCE
 --------------------------------------------------------------------------------
-Forecast Status        : Withheld; available temporal coverage is insufficient for
-                          validated 7–30 day forecasting against a persistence baseline.
-Forecast MAE / RMSE    : Not evaluated; no forecast holdout was run.
-Prediction Intervals   : Not available.
+Forecast Status        : Run per float and depth band against live Argovis history.
+Forecast MAE / RMSE    : Reported in each live forecast response when matched holdouts exist.
+Prediction Intervals   : Empirical holdout residual ranges are shown only with enough cases;
+                          this cache screening report does not calculate live intervals.
 ARGO profiles alone do not support rainfall, clouds, cyclones, atmospheric pressure,
 or conventional weather forecasts.
 
 5. BASELINE OCEANOGRAPHIC FEATURE DISTRIBUTIONS
 --------------------------------------------------------------------------------
-- Temperature        : Mean = 9.98 °C | StdDev = 8.73 °C
-- Dissolved Oxygen   : Mean = 2.66 mg/L | StdDev = 1.17 mg/L
-- Salinity           : Mean = 34.83 PSU | StdDev = 0.31 PSU
-- Pressure           : Mean = 1006.24 dbar | StdDev = 819.87 dbar
-- pH Level           : Mean = 7.10 | StdDev = 1.12
+- Temperature        : Mean = 9.01 °C | StdDev = 7.88 °C
+- Dissolved Oxygen   : Mean = N/A
+- Salinity           : Mean = 34.49 PSU | StdDev = 1.48 PSU
+- Pressure           : Mean = 1027.78 dbar | StdDev = 710.60 dbar
+- pH Level           : Mean = N/A
 - Battery Level      : Mean = N/A
 
 ================================================================================

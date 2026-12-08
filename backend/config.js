@@ -64,23 +64,20 @@ export function getGeminiApiKey() {
 }
 
 /**
- * Returns Twilio configuration, preferring environment variables with legacy file fallback
+ * Returns Twilio WhatsApp configuration, preferring environment variables with legacy file fallback
  */
 export function getTwilioConfig() {
   let accountSid = String(process.env.TWILIO_ACCOUNT_SID || '').trim();
   let authToken = String(process.env.TWILIO_AUTH_TOKEN || '').trim();
-  let smsFromNumber = String(process.env.TWILIO_PHONE_NUMBER || process.env.TWILIO_SMS_NUMBER || '').trim();
   let whatsappFromNumber = String(process.env.TWILIO_WHATSAPP_NUMBER || '').trim();
-  let recipientPhone = String(process.env.ALERT_RECIPIENT_PHONE || '').trim();
 
-  // Backward compatibility: load missing pieces from secrets/twilio.json
-  if (isPlaceholder(accountSid) || isPlaceholder(authToken) || isPlaceholder(smsFromNumber)) {
+  // Backward compatibility for the separate Twilio WhatsApp channel.
+  if (isPlaceholder(accountSid) || isPlaceholder(authToken) || isPlaceholder(whatsappFromNumber)) {
     try {
       if (fs.existsSync(TWILIO_FILE)) {
         const parsed = JSON.parse(fs.readFileSync(TWILIO_FILE, 'utf8'));
         if (isPlaceholder(accountSid) && !isPlaceholder(parsed.accountSid)) accountSid = String(parsed.accountSid).trim();
         if (isPlaceholder(authToken) && !isPlaceholder(parsed.authToken)) authToken = String(parsed.authToken).trim();
-        if (isPlaceholder(smsFromNumber) && !isPlaceholder(parsed.smsFromNumber)) smsFromNumber = String(parsed.smsFromNumber).trim();
         if (isPlaceholder(whatsappFromNumber) && !isPlaceholder(parsed.whatsappFromNumber)) whatsappFromNumber = String(parsed.whatsappFromNumber).trim();
       }
     } catch {
@@ -91,9 +88,18 @@ export function getTwilioConfig() {
   return {
     accountSid: isPlaceholder(accountSid) ? '' : accountSid,
     authToken: isPlaceholder(authToken) ? '' : authToken,
-    smsFromNumber: isPlaceholder(smsFromNumber) ? '' : smsFromNumber,
-    whatsappFromNumber: isPlaceholder(whatsappFromNumber) ? '' : whatsappFromNumber,
-    recipientPhone: isPlaceholder(recipientPhone) ? '' : recipientPhone
+    whatsappFromNumber: isPlaceholder(whatsappFromNumber) ? '' : whatsappFromNumber
+  };
+}
+
+/** SMS credentials are read only from the backend environment. */
+export function getTwilioSmsConfig() {
+  return {
+    accountSid: String(process.env.TWILIO_ACCOUNT_SID || '').trim(),
+    authToken: String(process.env.TWILIO_AUTH_TOKEN || '').trim(),
+    phoneNumber: String(process.env.TWILIO_PHONE_NUMBER || '').trim(),
+    trialSenderMap: String(process.env.TWILIO_TRIAL_SENDER_MAP || '').trim(),
+    statusCallbackUrl: String(process.env.TWILIO_STATUS_CALLBACK_URL || '').trim()
   };
 }
 
@@ -131,15 +137,16 @@ export function validateStartupConfig() {
   const hasArgovis = Boolean(getArgovisApiKey());
   const hasGemini = Boolean(getGeminiApiKey());
   const twilio = getTwilioConfig();
-  const hasTwilio = Boolean(twilio.accountSid && twilio.authToken && twilio.smsFromNumber);
+  const twilioSms = getTwilioSmsConfig();
   const hasTwilioWhatsapp = Boolean(twilio.accountSid && twilio.authToken && twilio.whatsappFromNumber);
+  const hasTwilioSms = Boolean(twilioSms.accountSid && twilioSms.authToken && twilioSms.phoneNumber && twilioSms.statusCallbackUrl);
 
   console.log('----------------------------------------------------');
   console.log('🌊 FloatChat AI Service Configuration Summary');
   console.log(`📡 Port                    : ${port}`);
-  console.log(`🌊 Argovis Ocean API      : ${hasArgovis ? '✅ Configured (Live API Mode)' : '⚠️ Not Set (Fallback Telemetry Mode)'}`);
+  console.log(`🌊 Argovis Ocean API      : ${hasArgovis ? '✅ API key configured' : '✅ Public API enabled (no key; lower quota)'}`);
   console.log(`🤖 Google Gemini AI        : ${hasGemini ? '✅ Configured (Active)' : '⚠️ Not Set (Grounded Simulation Mode)'}`);
-  console.log(`📱 Twilio SMS Alert Engine : ${hasTwilio ? '✅ Configured' : '⚠️ Not Configured'}`);
+  console.log(`📨 Twilio SMS API          : ${hasTwilioSms ? '✅ Credentials configured' : '⚠️ Not Configured'}`);
   console.log(`💬 Twilio WhatsApp Alerts  : ${hasTwilioWhatsapp ? '✅ Configured' : '⚠️ Not Configured'}`);
   console.log(`🗄️ Primary Storage         : SQLite (node:sqlite) + JSON Disaster Store`);
   console.log('----------------------------------------------------');
@@ -153,6 +160,7 @@ export default {
   getArgovisApiKey,
   getGeminiApiKey,
   getTwilioConfig,
+  getTwilioSmsConfig,
   getSessionSecret,
   validateStartupConfig
 };

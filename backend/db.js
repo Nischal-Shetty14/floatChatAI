@@ -32,7 +32,7 @@ db.exec(`
     created_at TEXT NOT NULL
   );
 
-  -- Alert dispatches (Twilio audit logs)
+  -- Provider-neutral alert dispatch logs
   CREATE TABLE IF NOT EXISTS alert_dispatches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
@@ -245,6 +245,20 @@ db.exec(`
   );
 `);
 
+export function migrateAlertDispatchSchema(database) {
+  const columns = new Set(
+    database.prepare('PRAGMA table_info(alert_dispatches)').all().map((column) => column.name)
+  );
+  if (!columns.has('incident_id')) {
+    database.exec('ALTER TABLE alert_dispatches ADD COLUMN incident_id TEXT');
+  }
+  if (!columns.has('is_simulated')) {
+    database.exec('ALTER TABLE alert_dispatches ADD COLUMN is_simulated INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
+migrateAlertDispatchSchema(db);
+
 // ==========================================
 // User Authentication & Roles
 // ==========================================
@@ -370,47 +384,38 @@ export function listCitizenRecipients() {
 }
 
 // ==========================================
-// Twilio Alert Dispatches Log
+// Alert Dispatches Log
 // ==========================================
 
 export function recordAlert(entry) {
-  try {
-    db.prepare(`
-      INSERT INTO alert_dispatches (
-        created_at, message, channel, recipient_phone, recipient_name, status, provider_sid, error_message, mode, anomaly_id, incident_id, is_simulated
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      new Date().toISOString(),
-      entry.message,
-      entry.channel,
-      entry.recipientPhone,
-      entry.recipientName,
-      entry.status,
-      entry.providerSid || null,
-      entry.errorMessage || null,
-      entry.mode || null,
-      entry.anomalyId || null,
-      entry.incidentId || null,
-      entry.isSimulated ? 1 : 0
-    );
-  } catch {
-    // Fallback for earlier schema if columns missing
-    db.prepare(`
-      INSERT INTO alert_dispatches (
-        created_at, message, channel, recipient_phone, recipient_name, status, provider_sid, error_message, mode
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      new Date().toISOString(),
-      entry.message,
-      entry.channel,
-      entry.recipientPhone,
-      entry.recipientName,
-      entry.status,
-      entry.providerSid || null,
-      entry.errorMessage || null,
-      entry.mode || null
-    );
-  }
+  db.prepare(`
+    INSERT INTO alert_dispatches (
+      created_at, message, channel, recipient_phone, recipient_name, status, provider_sid, error_message, mode, anomaly_id, incident_id, is_simulated
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    new Date().toISOString(),
+    entry.message,
+    entry.channel,
+    entry.recipientPhone,
+    entry.recipientName,
+    entry.status,
+    entry.providerSid || null,
+    entry.errorMessage || null,
+    entry.mode || null,
+    entry.anomalyId || null,
+    entry.incidentId || null,
+    entry.isSimulated ? 1 : 0
+  );
+}
+
+export function updateAlertStatusByProviderSid(providerSid, status, errorMessage = null) {
+  if (!providerSid || !status) return false;
+  const result = db.prepare(`
+    UPDATE alert_dispatches
+    SET status = ?, error_message = COALESCE(?, error_message)
+    WHERE provider_sid = ? AND channel = 'sms'
+  `).run(String(status), errorMessage ? String(errorMessage) : null, String(providerSid));
+  return Number(result.changes) > 0;
 }
 
 export function listAlerts(limit = 40) {
@@ -449,12 +454,8 @@ function rowToTelemetry(row) {
   };
 }
 
-export function saveTelemetryRecords(records, source = 'local', replace = false) {
+export function saveTelemetryRecords(records, source = 'local', replace = false, replaceSource = null) {
   if (!Array.isArray(records) || records.length === 0) return 0;
-
-  if (replace) {
-    db.prepare('DELETE FROM telemetry_observations').run();
-  }
 
   const insert = db.prepare(`
     INSERT INTO telemetry_observations (
@@ -468,6 +469,12 @@ export function saveTelemetryRecords(records, source = 'local', replace = false)
 
   db.exec('BEGIN TRANSACTION;');
   try {
+    if (replace) {
+      db.prepare('DELETE FROM telemetry_observations').run();
+    } else if (replaceSource) {
+      db.prepare('DELETE FROM telemetry_observations WHERE source = ?').run(replaceSource);
+    }
+
     for (const r of records) {
       insert.run(
         r.source || source,
@@ -752,6 +759,25 @@ export function setActiveScenario(key) {
 
 export function listScenarios() {
   return db.prepare('SELECT key, name, type, severity FROM disaster_scenarios').all();
+}
+
+export function getScenarioByKey(key) {
+  const row = db.prepare('SELECT key, name, type, severity, details_json AS detailsJson FROM disaster_scenarios WHERE key = ?').get(key);
+  if (!row) return null;
+  return { ...JSON.parse(row.detailsJson), key: row.key, name: row.name, type: row.type, severity: row.severity };
+}
+
+export function listScenarioSmsAlerts(limit = 20) {
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 20));
+  return db.prepare(`
+    SELECT id, created_at AS createdAt, message, recipient_phone AS recipient,
+           COALESCE(scenario.name, 'Scenario alert') AS scenarioName, status, provider_sid AS sid,
+           error_message AS errorMessage, alert_dispatches.mode AS mode, is_simulated AS isSimulated
+    FROM alert_dispatches
+    LEFT JOIN disaster_scenarios AS scenario ON alert_dispatches.incident_id = 'SCENARIO:' || scenario.key
+    WHERE channel = 'sms' AND incident_id LIKE 'SCENARIO:%'
+    ORDER BY alert_dispatches.id DESC LIMIT ?
+  `).all(safeLimit);
 }
 
 export function listShelters() {
@@ -1491,7 +1517,7 @@ function migrateExistingData() {
         threshold: 'Pressure Δ > 3.0 σ',
         mlRiskScore: 96,
         remediationSteps: [
-          'Automated Twilio Tsunami Emergency SMS Alert dispatched to Coastal Disaster Management Authority.',
+          'Automated Twilio tsunami emergency SMS alert dispatched to Coastal Disaster Management Authority.',
           'Issue immediate Coastal Evacuation Sirens for Sector 4 (Estimated Wave Arrival: 35 mins).',
           'Trigger Deep-Sea Bottom Pressure Recorder high-frequency sampling (1 Hz).'
         ]

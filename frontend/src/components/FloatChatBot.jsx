@@ -186,7 +186,7 @@ export default function FloatChatBot({ isOpen, onClose, activeBuoy }) {
   };
 
   return (
-    <div className={`chatbot-drawer ${isOpen ? 'open' : ''}`}>
+    <div className={`chatbot-drawer ${isOpen ? 'open' : ''}`} aria-hidden={!isOpen}>
       {/* Header */}
       <div className="chatbot-header">
         <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', minWidth: 0 }}>
@@ -212,12 +212,14 @@ export default function FloatChatBot({ isOpen, onClose, activeBuoy }) {
           >
             <Trash2 size={16} color="var(--text-muted)" />
           </button>
-          <button 
-            className="btn-secondary" 
+          <button
+            type="button"
+            className="chatbot-close-btn"
             onClick={onClose}
-            style={{ padding: '6px', borderRadius: '6px', border: 'none', background: 'transparent' }}
+            aria-label="Close FloatChat Analyst"
+            title="Close FloatChat Analyst"
           >
-            <X size={18} color="white" />
+            <X size={20} strokeWidth={2.5} aria-hidden="true" />
           </button>
         </div>
       </div>

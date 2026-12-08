@@ -3,7 +3,7 @@
 ====================================================================================================
 Project Name   : FloatChat AI 🌊
 System Type    : Deep-Sea Ocean Telemetry Monitoring, ML Anomaly Engine & Disaster Warning System
-Architecture   : MERN Stack (Node.js, Express, React, Vite) + Native ML Engine + Twilio REST + Gemini AI
+Architecture   : MERN Stack (Node.js, Express, React, Vite) + Native ML Engine + Twilio SMS/WhatsApp + Gemini AI
 Documentation  : Code Flow, Implementation Details, Prediction Algorithms, Mathematical Formulas & Work
 ====================================================================================================
 
@@ -14,7 +14,7 @@ FloatChat AI is an interactive, enterprise-grade web application designed to mon
 telemetry collected from oceanic floating buoy sensor stations. It processes real-time oceanographic 
 metrics—such as Temperature, Salinity, Dissolved Oxygen, pH, Hydrostatic Pressure, and Sensor Depth—to 
 detect marine ecosystem anomalies, predict catastrophic disasters (Tsunamis and Coastal Floods), 
-automatically send emergency SMS alerts to coastal authorities via Twilio, and provide interactive AI-driven 
+automatically send emergency SMS alerts to coastal authorities via Twilio, and provide interactive AI-driven
 oceanographic insights using Google Gemini AI.
 
 Key Capabilities & Real-World Utility:
@@ -26,7 +26,7 @@ Key Capabilities & Real-World Utility:
    Distance, and Statistical Z-Score transformations.
 4. Tsunami & Coastal Flood Early Warning: Shallow water wave propagation mechanics calculating wave speeds 
    (km/h) and coastal Estimated Time of Arrival (ETA in minutes) based on abyssal hydrostatic pressure surges.
-5. Automated SMS Disaster Alerts: Live Twilio REST API Integration with free sandbox simulation fallback 
+5. Automated SMS Disaster Alerts: Twilio SMS integration for scenario, manual, broadcast, and automated alerts; WhatsApp uses its separate Twilio sender
    to send emergency text notifications when severe anomalies or tsunami waves are detected.
 6. AI Oceanographer Analyst (FloatChat Bot): Slide-in chatbot integrated with Google Gemini 2.5 Flash SDK 
    (with local mock simulation mode) containing contextual awareness of current ocean telemetry data.
@@ -47,7 +47,7 @@ Backend:
 - Server Runtime: Node.js (ES Modules) with Express.js REST API layer
 - Data Parsing: Multer (multipart form-data file uploads) and `csv-parser` (streaming CSV conversion)
 - AI Engine: `@google/generative-ai` (Google Gemini 2.5 Flash Model SDK)
-- Messaging Service: Native HTTP `fetch` to Twilio REST API endpoints
+- Messaging Service: Native HTTP `fetch` to Twilio SMS and WhatsApp REST endpoints
 - Native ML Engine: Built-in JavaScript Mathematical Engine (`mlEngine.js`) – zero external Python dependencies
 
 Database & Persistence Layer:
@@ -98,9 +98,9 @@ Database & Persistence Layer:
  4. New record appended to dataset.
  5. `analyzeTelemetryML()` is immediately evaluated on updated dataset.
  6. If Tsunami Risk > 70% or Anomaly Risk > 75%:
-    - Backend automatically triggers `sendSMS()` in `twilioService.js`.
-    - `twilioService.js` dispatches live Twilio REST SMS (or trial simulation if no keys present).
-    - Emergency SMS audit log recorded in memory store.
+    - Backend automatically dispatches SMS through `sendTwilioAlert()` in `twilioService.js`.
+    - Twilio account and sender capability are verified before SMS submission; errors are returned rather than reported as success.
+    - SMS dispatches are recorded in the SQLite alert audit log.
  7. Response sent back to frontend -> live telemetry stream UI updates in real time.
 
 [FloatChat AI Chatbot Assistant Flow]
@@ -253,7 +253,7 @@ FloatChat AI explicitly selected the Isolation Forest + Station Z-Score + Mahala
 - `server.js`: Express server initialization, CORS handling, API routing registration (`/api`), MongoDB connection handler via Mongoose with automatic fallback to JSON file mode, port listener (Port 5000).
 - `routes.js`: Defines all 12 API endpoints (Telemetry Retrieval, Upload, Reset, ML Predict, ML Report, Report Download, SMS Send, SMS Config, SMS Audit Logs, Stream Tick, AI Chat).
 - `mlEngine.js`: Contains pure JS implementation of Isolation Forest, Z-score calculations, Mahalanobis distance, Tsunami propagation mechanics, linear time-series forecasting, and automated text report generation (`ML_ANOMALY_ALGORITHM_ACCURACY_REPORT.txt`).
-- `twilioService.js`: Twilio REST API caller. Sends HTTP POST requests to `https://api.twilio.com/2010-04-01/Accounts/{AccountSid}/Messages.json` with Basic Authentication header. Features fallback trial simulation mode when credentials are not configured. Maintain in-memory SMS audit log store.
+- `twilioService.js`: Twilio SMS and WhatsApp integrations, including sender verification, signed delivery callbacks, and audit logging.
 
 5.2 Frontend Components (`/frontend/src`)
 - `App.jsx`: Master layout component controlling state (`telemetryData`, `activeTab`, `apiKey`, `isMongoConnected`, `alertCount`). Manages tab switching and renders sidebar and chatbot drawer.
@@ -262,7 +262,7 @@ FloatChat AI explicitly selected the Isolation Forest + Station Z-Score + Mahala
 - `TelemetryCharts.jsx`: Contains 3 Recharts components: Temporal Trends (Line chart), Biogeochemical Trends (Area chart), and Hydrostatic Depth Profile (Scatter plot with inverted Y-axis simulating ocean depth).
 - `BuoyMap.jsx`: SVG geographic map displaying buoy positions with pulsing SVG status rings (Green=Active, Yellow=Warning, Red=Critical) and hover tooltips showing live sensor metrics.
 - `MLAnomalyCenter.jsx`: Machine learning command center displaying performance metric cards (Accuracy, Precision, Recall, F1, ROC-AUC), Confusion Matrix grid, detected anomaly table, +12h/+24h future risk predictions, and downloadable ML report button.
-- `SMSAlertCenter.jsx`: Emergency communication manager. Allows users to enter Twilio Account SID, Auth Token, From Number, Recipient Phone, send live test SMS messages, view configuration status, and review the live SMS delivery audit table.
+- `SMSAlertCenter.jsx`: Scenario SMS composer using backend-configured Twilio, with a fixed Event Notifications message, manual recipient entry, explicit confirmation, and SMS history.
 - `IncidentCommand.jsx`: Real-time streaming telemetry simulator & disaster response room. Allows users to manually tick live sensor feeds, inject targeted anomalies, trigger undersea Tsunami hydrostatic surges, inject coastal storm surge floods, and watch automated SMS alert dispatches.
 - `DataUploader.jsx`: Drag-and-drop file uploader supporting CSV and JSON format ingestion, with interactive template download links and format guidelines.
 - `FloatChatBot.jsx`: Slide-in AI Oceanographer chatbot interface supporting live Gemini 2.5 Flash API calls, history tracking, and local mock fallback responses.
@@ -279,7 +279,7 @@ When presenting this project during a review or viva examination, highlight thes
 
 1. Zero External ML Dependencies: Entire Machine Learning engine (Isolation Forest, Mahalanobis Distance, Z-Score, Shallow Water Mechanics) is written natively in Node.js, ensuring instant execution on any system without requiring Python/C++ setups.
 2. Physics-Informed Disaster Prediction: Combines statistical ML anomaly detection with physical oceanography formulas (v = \sqrt{g * h}) to predict Tsunami wave speeds and coastal ETA.
-3. Resilience & Fallback Engineering: Dual-mode architecture seamlessly switches between MongoDB & local JSON storage, and between live Twilio/Gemini APIs and zero-cost simulation engines.
+3. Resilience & Fallback Engineering: Dual-mode architecture seamlessly switches between MongoDB & local JSON storage, and uses Twilio for SMS and WhatsApp plus Gemini APIs.
 4. Real-Time Emergency Automation: Streaming telemetry simulator demonstrates automated end-to-end detection, risk evaluation, and emergency SMS dispatching in milliseconds.
 5. Glassmorphism UI & UX: State-of-the-art dark mode UI with interactive Recharts graphics, SVG buoy beacon mapping, and slide-in AI expert assistant.
 

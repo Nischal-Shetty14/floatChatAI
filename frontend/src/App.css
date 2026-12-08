@@ -650,6 +650,41 @@
   background: linear-gradient(90deg, var(--color-primary-light), transparent);
 }
 
+.chatbot-header .chatbot-close-btn {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid #b8c8d2;
+  border-radius: 7px;
+  background: #fff;
+  color: #183447;
+  opacity: 1;
+  cursor: pointer;
+  line-height: 1;
+}
+.chatbot-header .chatbot-close-btn svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  color: #183447;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  opacity: 1;
+}
+.chatbot-header .chatbot-close-btn:hover {
+  background: #eaf3f7;
+  border-color: #547386;
+  color: #102c3d;
+}
+.chatbot-header .chatbot-close-btn:focus-visible {
+  outline: 3px solid #168aad;
+  outline-offset: 2px;
+}
+
 .chatbot-title {
   display: flex;
   align-items: center;
@@ -1370,6 +1405,72 @@
   white-space: normal;
 }
 
+.ml-anomaly-center .future-forecast-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  height: auto;
+}
+
+.ml-anomaly-center .future-forecast-card .forecast-card-header,
+.ml-anomaly-center .future-forecast-card p {
+  margin: 0;
+}
+
+.ml-anomaly-center .future-forecast-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 245px;
+}
+
+.ml-anomaly-center .future-forecast-chart small {
+  line-height: 1.45;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ml-anomaly-center .forecast-horizon-list {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ml-anomaly-center .forecast-horizon-row {
+  display: grid;
+  grid-template-columns: minmax(82px, 0.7fr) minmax(100px, 0.8fr) minmax(0, 2fr);
+  gap: 6px 12px;
+  align-items: start;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-page);
+  line-height: 1.45;
+}
+
+.ml-anomaly-center .forecast-horizon-row > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ml-anomaly-center .forecast-horizon-row strong {
+  font-size: 15px;
+}
+
+.ml-anomaly-center .forecast-horizon-row > span:nth-child(n + 4) {
+  grid-column: 1 / -1;
+}
+
+.ml-anomaly-center .forecast-horizon-row .forecast-caution {
+  color: var(--color-warning);
+  font-weight: 600;
+}
+
 .ml-anomaly-center .table-responsive {
   width: 100%;
   max-width: 100%;
@@ -1455,6 +1556,15 @@
 
   .ml-anomaly-center .forecast-risk-gauge {
     flex-wrap: wrap;
+  }
+
+  .ml-anomaly-center .forecast-horizon-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+
+  .ml-anomaly-center .forecast-horizon-row > span:nth-child(n + 4) {
+    grid-column: auto;
   }
 }
 

@@ -5,6 +5,7 @@ const CITIZEN_TABS = [
   'offline-mesh',
   'family-safety',
   'dashboard',
+  'ocean-comparison',
   'about'
 ];
 
@@ -13,7 +14,8 @@ const OPERATOR_TABS = [
   'rescue-command',
   'ml-anomaly',
   'incidents',
-  'upload'
+  'upload',
+  'sms-alerts'
 ];
 
 export const ROLE_LABELS = {
@@ -23,7 +25,7 @@ export const ROLE_LABELS = {
 };
 
 export function tabsForRole(role) {
-  if (role === 'admin') return [...OPERATOR_TABS, 'sms-alerts', 'admin-portal'];
+  if (role === 'admin') return [...OPERATOR_TABS, 'admin-portal'];
   if (role === 'warehouse_manager') return OPERATOR_TABS;
   return CITIZEN_TABS;
 }

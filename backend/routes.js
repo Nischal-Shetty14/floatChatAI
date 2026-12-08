@@ -7,13 +7,10 @@ import csvParser from "csv-parser";
 import { fileURLToPath } from "url";
 
 import { analyzeTelemetryML, analyzeArgoFloatProfileHistory, getReportContent } from "./mlEngine.js";
-import {
-  sendSMS,
-  getSMSLogs,
-  getTwilioConfigStatus,
-  updateTwilioConfig,
-} from "./twilioService.js";
+import { createAnomalyDemoDataset } from "./mlDemoData.js";
+import { getTwilioWhatsAppStatus, getTwilioSmsConfigurationStatus, normalizeIndianMobile, sendTwilioAlert, sendTwilioSms, verifyTwilioSmsConfiguration, verifyTwilioWebhookSignature } from "./twilioService.js";
 import { disasterStore } from "./disasterService.js";
+import { buildScenarioSmsMessage, isRelevantScenario, sendScenarioSmsOnce, TWILIO_EVENT_NOTIFICATION_MESSAGE } from "./scenarioSms.js";
 import { loadGeminiApiKey } from "./secrets.js";
 import {
   requireAuth,
@@ -26,6 +23,7 @@ import {
   createUser,
   listUsers,
   listAlerts,
+  listScenarioSmsAlerts,
   listTelemetryRecords,
   saveTelemetryRecords,
   listIncidents,
@@ -39,6 +37,7 @@ import {
   updateResponderUnit,
   listAuditEvents,
   recordAuditEvent,
+  updateAlertStatusByProviderSid,
 } from "./db.js";
 import { sendBroadcast } from "./broadcast.js";
 import {
@@ -46,9 +45,11 @@ import {
   getArgovisStatus,
   getArgoOverview,
   discoverArgoProfiles,
-  getArgoProfileById
+  getArgoProfileById,
+  syncRecentArgovisTelemetry
 } from "./argovisService.js";
 import { getArgovisApiKey } from "./config.js";
+import { listOceanBasins, compareOceans } from "./oceanComparison.js";
 
 const router = express.Router();
 
@@ -555,17 +556,16 @@ async function buildGroundedContext(userQuery = "", chatHistory = []) {
 
 // 0. Server Status Check
 router.get("/status", (req, res) => {
-  const twilio = getTwilioConfigStatus();
+  const twilioWhatsApp = getTwilioWhatsAppStatus();
   return res.json({
     status: "online",
     isMongoConnected: req.isMongoConnected || false,
-    twilioConfigured: twilio.smsReady,
     geminiConfigured: Boolean(loadGeminiApiKey()),
-    argovisConfigured: Boolean(getArgovisApiKey()),
+    argovisConfigured: true,
+    argovisApiKeyConfigured: Boolean(getArgovisApiKey()),
     geminiModel: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-    twilioAccountReady: twilio.accountReady,
-    twilioSmsReady: twilio.smsReady,
-    twilioWhatsappReady: twilio.whatsappReady,
+    twilioSmsConfigured: getTwilioSmsConfigurationStatus().smsConfigured,
+    twilioWhatsappReady: twilioWhatsApp.whatsappReady,
   });
 });
 
@@ -774,6 +774,45 @@ router.get("/argo/status", (req, res) => {
   }
 });
 
+router.get("/argo/oceans", (req, res) => {
+  return res.json({ oceans: listOceanBasins() });
+});
+
+router.get("/argo/compare-oceans", async (req, res) => {
+  try {
+    const result = await compareOceans({
+      oceanA: req.query.oceanA || "indian",
+      oceanB: req.query.oceanB || "atlantic",
+      startDate: req.query.startDate || undefined,
+      endDate: req.query.endDate || undefined,
+      forceRefresh: req.query.refresh === "true"
+    });
+    return res.json(result);
+  } catch (error) {
+    const status = /invalid|unknown|startDate/i.test(error.message) ? 400 : 500;
+    return res.status(status).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+router.post("/argo/sync", async (req, res) => {
+  try {
+    const result = await syncRecentArgovisTelemetry({
+      forceRefresh: req.query.refresh === "true"
+    });
+    return res.json(result);
+  } catch (error) {
+    console.error("Argovis telemetry sync failed:", error.message);
+    return res.status(502).json({
+      success: false,
+      source: "argovis_unavailable",
+      error: error.message
+    });
+  }
+});
+
 // 2. Upload Telemetry (Supports JSON and CSV)
 router.post("/upload", upload.single("file"), async (req, res) => {
   try {
@@ -925,52 +964,85 @@ router.post("/ml/predict", async (req, res) => {
   }
 });
 
+const argoQualityFlagsCache = new Map();
+
+function observationQcKey(record) {
+  const depthKey = record.depth !== null && record.depth !== undefined && Number.isFinite(Number(record.depth))
+    ? Number(record.depth).toFixed(1)
+    : 'na';
+  return `${record.buoyId || ''}|${record.timestamp || ''}|${depthKey}`;
+}
+
 // Re-evaluate against ARGO observations; synthetic/local demo telemetry is excluded.
 router.post("/ml/evaluate", async (req, res) => {
   try {
-    let dataset = [];
-    let duplicatesRemoved = 0;
+    let argoDataset = listEvaluableArgoObservations();
+    let dataset = argoDataset.records;
+    let duplicatesRemoved = argoDataset.duplicatesRemoved;
     let dataSource = "CACHED ARGOVIS";
     const forceLive = req.body?.forceLive === true || req.query?.refresh === "true";
 
-    if (forceLive) {
+    const distinctProfileCount = new Set(
+      dataset.map((r) => `${r.buoyId || ''}|${r.timestamp || ''}`)
+    ).size;
+
+    // Fetch live Argovis profiles when explicitly requested, when cache has too few profiles for depth-band scoring (>= 12),
+    // or when QC flags aren't cached in memory yet.
+    if (forceLive || distinctProfileCount < 14 || argoQualityFlagsCache.size === 0) {
       try {
-        const discovery = await discoverArgoProfiles({ limit: 15, forceRefresh: true });
+        const discovery = await discoverArgoProfiles({
+          limit: 40,
+          forceRefresh: forceLive,
+          allowFallback: false
+        });
+        const candidateIds = [];
+        const seenIds = new Set();
+        for (const f of discovery.uniqueFloats || []) {
+          if (f.latestProfileId && !seenIds.has(f.latestProfileId)) {
+            seenIds.add(f.latestProfileId);
+            candidateIds.push(f.latestProfileId);
+          }
+        }
+        for (const p of discovery.profiles || []) {
+          if (p._id && !seenIds.has(p._id)) {
+            seenIds.add(p._id);
+            candidateIds.push(p._id);
+          }
+        }
+
+        const targetIds = candidateIds.slice(0, 18);
         let liveProfilesFetched = 0;
-        if (discovery.uniqueFloats && discovery.uniqueFloats.length > 0) {
-          // Select discovered floats including BGC floats if available
-          for (const f of discovery.uniqueFloats.slice(0, 4)) {
-            if (f.latestProfileId) {
-              const profile = await getArgoProfileById(f.latestProfileId, { forceRefresh: true });
-              if (profile?.success && !profile.isCached && !profile.isFallback) liveProfilesFetched++;
+        for (let i = 0; i < targetIds.length; i += 6) {
+          const batch = targetIds.slice(i, i + 6);
+          const results = await Promise.all(
+            batch.map((profileId) =>
+              getArgoProfileById(profileId, {
+                forceRefresh: forceLive,
+                persist: true,
+                allowFallback: false
+              })
+            )
+          );
+          for (const p of results) {
+            if (p?.success && !p.isFallback) {
+              liveProfilesFetched++;
+              for (const obs of p.observations || []) {
+                if (obs.qualityFlags) {
+                  argoQualityFlagsCache.set(observationQcKey(obs), obs.qualityFlags);
+                }
+              }
             }
           }
         }
-        if (liveProfilesFetched > 0) dataSource = "ARGOVIS LIVE REFRESH + SQLITE CACHE";
-      } catch (fetchErr) {
-        console.warn("Live Argovis ML fetch fallback:", fetchErr.message);
-      }
-    }
 
-    let argoDataset = listEvaluableArgoObservations();
-    dataset = argoDataset.records;
-    duplicatesRemoved = argoDataset.duplicatesRemoved;
-    if (!dataset.length && !forceLive) {
-      try {
-        const discovery = await discoverArgoProfiles({ limit: 12 });
-        let liveProfilesFetched = 0;
-        for (const float of (discovery.uniqueFloats || []).slice(0, 3)) {
-          if (float.latestProfileId) {
-            const profile = await getArgoProfileById(float.latestProfileId);
-            if (profile?.success && !profile.isCached && !profile.isFallback) liveProfilesFetched++;
-          }
-        }
         argoDataset = listEvaluableArgoObservations();
         dataset = argoDataset.records;
         duplicatesRemoved = argoDataset.duplicatesRemoved;
-        if (dataset.length && liveProfilesFetched > 0) dataSource = "ARGOVIS LIVE + SQLITE CACHE";
+        if (liveProfilesFetched > 0) {
+          dataSource = forceLive ? "ARGOVIS LIVE REFRESH + SQLITE CACHE" : "ARGOVIS LIVE + SQLITE CACHE";
+        }
       } catch (fetchErr) {
-        console.warn("Argovis ML fetch fallback:", fetchErr.message);
+        console.warn("Live Argovis ML fetch fallback:", fetchErr.message);
       }
     }
 
@@ -978,7 +1050,10 @@ router.post("/ml/evaluate", async (req, res) => {
       return res.status(400).json({ error: "No ARGO observations are available from Argovis or the local cache. Synthetic telemetry is not used for this evaluation." });
     }
 
-    dataset = tagArgoRetrievalSource(dataset, dataSource);
+    dataset = tagArgoRetrievalSource(dataset, dataSource).map((record) => ({
+      ...record,
+      qualityFlags: record.qualityFlags || argoQualityFlagsCache.get(observationQcKey(record)) || null
+    }));
     const mlResults = analyzeTelemetryML(dataset, { source: dataSource, saveToDb: true });
     return res.json({
       ...mlResults,
@@ -990,6 +1065,27 @@ router.post("/ml/evaluate", async (req, res) => {
   } catch (error) {
     console.error("Error evaluating ML model:", error);
     return res.status(500).json({ error: "ML Anomaly evaluation failure", details: error.message });
+  }
+});
+
+router.post("/ml/evaluate-demo", (_req, res) => {
+  try {
+    const dataSource = "STATIC SYNTHETIC DEMO — NOT REAL DATA";
+    const results = analyzeTelemetryML(createAnomalyDemoDataset(), {
+      source: dataSource,
+      saveToDb: false,
+      saveReport: false
+    });
+    return res.json({
+      ...results,
+      dataSource,
+      isDemo: true,
+      evaluatedAt: new Date().toISOString(),
+      demoNotice: 'Synthetic values with a known injected label, for checking the detector and metrics display only. This in-sample smoke test is not a measure of real-world or production performance and is not eligible for alerts.'
+    });
+  } catch (error) {
+    console.error("Error evaluating static ML demo:", error);
+    return res.status(500).json({ error: "Static ML demo evaluation failed.", details: error.message });
   }
 });
 
@@ -1139,8 +1235,92 @@ router.get("/ml/report/download", (req, res) => {
 });
 
 // ----------------------------------------------------
-// TWILIO SMS ALERT SYSTEM ROUTES
+// SMS ALERT SYSTEM ROUTES
 // ----------------------------------------------------
+
+router.post('/sms/twilio-status', (req, res) => {
+  const config = getTwilioSmsConfigurationStatus();
+  const rawConfig = process.env;
+  const callbackUrl = String(rawConfig.TWILIO_STATUS_CALLBACK_URL || '').trim();
+  const valid = verifyTwilioWebhookSignature({
+    url: callbackUrl,
+    params: req.body || {},
+    signature: req.get('X-Twilio-Signature'),
+    authToken: rawConfig.TWILIO_AUTH_TOKEN
+  });
+  if (!config.smsConfigured || !valid) return res.status(403).json({ error: 'Invalid Twilio status callback.' });
+  const configuredAccountSid = String(rawConfig.TWILIO_ACCOUNT_SID || '').trim();
+  if (req.body?.AccountSid !== configuredAccountSid) return res.status(403).json({ error: 'Invalid Twilio account callback.' });
+  const sid = String(req.body?.MessageSid || req.body?.SmsSid || '').trim();
+  const status = String(req.body?.MessageStatus || req.body?.SmsStatus || '').trim().toLowerCase();
+  if (!/^SM[0-9a-f]{32}$/i.test(sid) || !['accepted', 'queued', 'sending', 'sent', 'delivered', 'failed', 'undelivered', 'canceled', 'scheduled'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid Twilio message status payload.' });
+  }
+  const errorCode = req.body?.ErrorCode ? `Twilio error ${String(req.body.ErrorCode).slice(0, 32)}` : null;
+  updateAlertStatusByProviderSid(sid, status, errorCode);
+  return res.sendStatus(204);
+});
+
+router.get("/sms/scenarios", requireRole("admin"), (req, res) => {
+  const scenarios = disasterStore.getAllScenarios().filter((scenario) => isRelevantScenario(scenario));
+  return res.json({ scenarios });
+});
+
+router.get("/sms/admin-recipient", requireRole("admin"), (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const phone = normalizeIndianMobile(req.user.phone);
+  return res.json({ phone: phone || '', phoneAvailable: Boolean(phone) });
+});
+
+router.post("/sms/scenario-preview", requireRole("admin"), (req, res) => {
+  const key = String(req.body?.scenarioKey || '').trim();
+  const scenario = disasterStore.getScenarioByKey(key);
+  if (!scenario) return res.status(404).json({ error: 'Scenario not found.' });
+  if (!isRelevantScenario(scenario)) return res.status(400).json({ error: 'SMS alerts are available only for cyclone and coastal hazard scenarios.' });
+  try {
+    buildScenarioSmsMessage(scenario);
+    return res.json({ scenario: { key, name: scenario.name, type: scenario.type, severity: scenario.severity, instructions: scenario.instructions }, messagePreview: TWILIO_EVENT_NOTIFICATION_MESSAGE });
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+});
+
+router.get("/sms/scenario-logs", requireRole("admin"), (req, res) => {
+  return res.json({ logs: listScenarioSmsAlerts(30) });
+});
+
+router.post("/sms/scenario-send", requireRole("admin"), async (req, res) => {
+  const scenarioKey = String(req.body?.scenarioKey || '').trim();
+  const phone = normalizeIndianMobile(req.body?.phone);
+  const requestId = String(req.body?.requestId || '').trim();
+  if (!scenarioKey) return res.status(400).json({ error: 'Scenario is required.' });
+  if (!phone) return res.status(400).json({ error: 'Enter a valid Indian mobile number. Use 10 digits or +91 followed by 10 digits.' });
+  if (!/^[a-zA-Z0-9_-]{8,100}$/.test(requestId)) return res.status(400).json({ error: 'A valid request identifier is required.' });
+  const scenario = disasterStore.getScenarioByKey(scenarioKey);
+  if (!scenario) return res.status(404).json({ error: 'Scenario not found.' });
+  if (!isRelevantScenario(scenario)) return res.status(400).json({ error: 'SMS alerts are available only for cyclone and coastal hazard scenarios.' });
+  let message;
+  try { message = buildScenarioSmsMessage(scenario); }
+  catch (error) { return res.status(400).json({ error: error.message }); }
+  const readiness = await verifyTwilioSmsConfiguration({ force: true });
+  if (!readiness.ready) return res.status(readiness.trialRestricted ? 409 : 503).json({ error: readiness.reason, noMessagesSent: true });
+  try {
+    const result = await sendScenarioSmsOnce({
+      key: `${req.user.id}:${requestId}`,
+      send: () => sendTwilioSms({
+        to: phone,
+        message,
+        recipientName: req.user.fullName || 'Administrator',
+        incidentId: `SCENARIO:${scenarioKey}`,
+        isSimulated: scenario.isSimulated === true || scenario.simulated === true
+      })
+    });
+    return res.status(result.success ? 200 : 502).json({ ...result, scenarioKey, message: TWILIO_EVENT_NOTIFICATION_MESSAGE, simulated: scenario.isSimulated === true || scenario.simulated === true });
+  } catch (error) {
+    console.error('Scenario SMS dispatch failed:', error.message);
+    return res.status(502).json({ error: 'Scenario SMS dispatch failed.' });
+  }
+});
 
 // 8. Send SMS Alert via Twilio
 router.post(
@@ -1148,19 +1328,18 @@ router.post(
   requireRole("admin", "warehouse_manager"),
   async (req, res) => {
     try {
-      const { to, message, buoyName, severity, liveOnly, channel } = req.body;
+      const { to, message, buoyName, severity, channel } = req.body;
       if (!message) {
         return res
           .status(400)
           .json({ error: "Message body is required for SMS dispatch." });
       }
 
-      const result = await sendSMS({
+      const result = await sendTwilioAlert({
         to,
         message,
         buoyName,
         severity,
-        liveOnly: Boolean(liveOnly),
         channel,
       });
       return res.json(result);
@@ -1173,27 +1352,9 @@ router.post(
   },
 );
 
-// 9. Get Twilio Configuration Status
+// 9. Get Twilio SMS Configuration Status (safe booleans only)
 router.get("/sms/config", requireRole("admin"), (req, res) => {
-  return res.json(getTwilioConfigStatus());
-});
-
-// 10. Update Twilio Configuration Credentials
-router.post("/sms/config", requireRole("admin"), (req, res) => {
-  try {
-    const { accountSid, authToken, fromNumber, recipientPhone } = req.body;
-    const updatedStatus = updateTwilioConfig({
-      accountSid,
-      authToken,
-      fromNumber,
-      recipientPhone,
-    });
-    return res.json({ success: true, status: updatedStatus });
-  } catch (error) {
-    return res
-      .status(500)
-      .json({ error: "Failed to update Twilio configuration" });
-  }
+  return res.json({ twilioSms: getTwilioSmsConfigurationStatus() });
 });
 
 // 11. Get SMS Audit Logs
@@ -1202,37 +1363,10 @@ router.get(
   requireRole("admin", "warehouse_manager"),
   (req, res) => {
     return res.json({
-      logs: getSMSLogs(),
+      logs: listAlerts(200).filter((entry) => entry.channel === "sms"),
     });
   },
 );
-
-// 11b. Twilio Delivery Status Webhook Callback
-router.post("/sms/status-callback", (req, res) => {
-  const { MessageSid, MessageStatus, ErrorCode } = req.body || {};
-  if (MessageSid) {
-    console.log(
-      `[Twilio Webhook] Message ${MessageSid} status update: ${MessageStatus}${ErrorCode ? ` (Error ${ErrorCode})` : ""}`,
-    );
-    try {
-      db.prepare(
-        `
-        UPDATE alert_dispatches
-        SET status = ?, error_message = COALESCE(?, error_message)
-        WHERE provider_sid = ?
-      `,
-      ).run(
-        MessageStatus || "UNKNOWN",
-        ErrorCode ? `Twilio error ${ErrorCode}` : null,
-        MessageSid,
-      );
-    } catch (e) {
-      // Ignored if table record not found
-    }
-  }
-  // Twilio expects a 200/204 response
-  return res.status(200).send("<Response></Response>");
-});
 
 // ----------------------------------------------------
 // REAL-TIME STREAMING TELEMETRY SIMULATOR ROUTE
@@ -1327,17 +1461,16 @@ router.post("/stream/tick", async (req, res) => {
         threshold: "Tsunami Risk > 70%",
         mlRiskScore: disasterInfo?.tsunamiRiskPercentage || 85,
         remediationSteps: [
-          "Automated Twilio Tsunami Emergency SMS Alert dispatched to Coastal SAR Command.",
+          "Automated Twilio tsunami emergency SMS alert dispatched to Coastal SAR Command.",
           `Coastal ETA: ${disasterInfo?.coastalEtaMinutes || 35} minutes. Activate Harbor Tide Gates.`,
           "Notify National Tsunami Warning Center (NTWC).",
         ],
       });
 
-      smsDetails = await sendSMS({
+      smsDetails = await sendTwilioAlert({
         message: alertMsg,
         buoyName: newRecord.buoyName,
         severity: "CRITICAL",
-        liveOnly: true,
       });
       smsDispatched = Boolean(smsDetails?.success);
     } else if (
@@ -1364,11 +1497,10 @@ router.post("/stream/tick", async (req, res) => {
         ],
       });
 
-      smsDetails = await sendSMS({
+      smsDetails = await sendTwilioAlert({
         message: alertMsg,
         buoyName: newRecord.buoyName,
         severity: "CRITICAL",
-        liveOnly: true,
       });
       smsDispatched = Boolean(smsDetails?.success);
     }
@@ -1455,15 +1587,15 @@ router.post("/disaster/sos", async (req, res) => {
     let smsDetails = null;
     try {
       const smsMessage = `🚨 EMERGENCY SOS DISPATCH [${sos.id}]: ${sos.userName} reported ${sos.emergencyType?.replace(/_/g, " ")} at (${sos.lat}, ${sos.lng}). Triage: ${sos.triageScore}. Assigned Unit: ${sos.assignedUnit?.name || "NDRF Vessel Alpha"} (Callsign: ${sos.assignedUnit?.callsign || "RESCUE-1"}).`;
-      smsDetails = await sendSMS({
-        to: req.body.phone || "+919876543210",
+      smsDetails = await sendTwilioAlert({
+        to: req.body.phone,
         message: smsMessage,
         buoyName: "SOS-SENTINEL-COMMAND",
         severity: "CRITICAL",
-        liveOnly: true,
+        incidentId: `SOS:${sos.id}`,
       });
     } catch (smsErr) {
-      console.warn("Twilio SMS auto-dispatch fallback:", smsErr.message);
+      console.warn("Twilio SMS auto-dispatch failed:", smsErr.message);
     }
 
     res.json({

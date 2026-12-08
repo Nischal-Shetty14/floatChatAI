@@ -8,6 +8,7 @@ import OfflineMeshNetwork from './components/OfflineMeshNetwork';
 import FamilySafetyCenter from './components/FamilySafetyCenter';
 import LiveRescueDashboard from './components/LiveRescueDashboard';
 import Dashboard from './components/Dashboard';
+import OceanComparison from './components/OceanComparison';
 import MLAnomalyCenter from './components/MLAnomalyCenterFixed';
 import SMSAlertCenter from './components/SMSAlertCenter';
 import IncidentCommand from './components/IncidentCommand';
@@ -331,16 +332,28 @@ function App() {
 
   // Fetch Telemetry Data
   const fetchTelemetry = useCallback(async () => {
+    let refreshWarning = null;
     try {
-      const response = await fetch('/api/telemetry');
-      if (response.ok) {
-        const data = await response.json();
-        setTelemetryData(data);
-        setTelemetryError(null);
+      const syncResponse = await fetch('/api/argo/sync', { method: 'POST' });
+      if (!syncResponse.ok) {
+        const syncResult = await syncResponse.json();
+        refreshWarning = syncResult.error || 'Live Argovis refresh failed.';
       }
     } catch (err) {
-      console.warn('Telemetry server offline. Using disaster resilience fallback.');
-      setTelemetryError('FloatChat Telemetry Backend is currently in standby.');
+      refreshWarning = `Could not refresh live Argovis data: ${err.message}`;
+    }
+
+    try {
+      const response = await fetch('/api/telemetry');
+      if (!response.ok) {
+        throw new Error(`Telemetry request failed with HTTP ${response.status}`);
+      }
+      const data = await response.json();
+      setTelemetryData(data);
+      setTelemetryError(refreshWarning);
+    } catch (err) {
+      console.warn('Telemetry fetch failed:', err.message);
+      setTelemetryError(`Could not load telemetry: ${err.message}`);
     }
   }, []);
 
@@ -398,7 +411,11 @@ function App() {
       fetchDisasterData();
       fetchStatus();
     }, 10000);
-    return () => clearInterval(interval);
+    const telemetryInterval = setInterval(fetchTelemetry, 30 * 60 * 1000);
+    return () => {
+      clearInterval(interval);
+      clearInterval(telemetryInterval);
+    };
   }, [fetchTelemetry, fetchDisasterData, fetchStatus]);
 
   useEffect(() => {
@@ -655,6 +672,7 @@ function App() {
             onOpenSOS={() => setActiveTab('emergency-sos')}
             activeTab={activeTab}
             setActiveTab={setActiveTab}
+            canSendScenarioSms={role === 'admin'}
           />
         )}
 
@@ -731,7 +749,12 @@ function App() {
               telemetryData={telemetryData} 
               selectedBuoy={selectedBuoy} 
               setSelectedBuoy={setSelectedBuoy}
+              telemetryError={telemetryError}
             />
+          )}
+
+          {activeTab === 'ocean-comparison' && (
+            <OceanComparison />
           )}
 
           {activeTab === 'ml-anomaly' && (
@@ -741,7 +764,7 @@ function App() {
           )}
 
           {activeTab === 'sms-alerts' && (
-            <SMSAlertCenter />
+            <SMSAlertCenter canLoadRecipients={role === 'admin'} />
           )}
 
           {activeTab === 'incidents' && (

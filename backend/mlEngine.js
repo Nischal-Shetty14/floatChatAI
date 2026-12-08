@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { saveMLAnomalies } from './db.js';
+import { analyzeHistorySeries } from './forecastMath.js';
+import { benchmarkRobustScreens, screenFloatDepthMad, OCEAN_SCREEN_FIELDS } from './mlBenchmark.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,56 +20,6 @@ function median(values) {
   if (!sorted.length) return null;
   const middle = Math.floor(sorted.length / 2);
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
-}
-
-function depthBand(record) {
-  if (record.depth === null || record.depth === undefined) return null;
-  const depth = Number(record.depth);
-  return Number.isFinite(depth) ? Math.floor(depth / 100) : null;
-}
-
-function robustStats(values) {
-  const center = median(values);
-  if (center === null) return { center: null, scale: null, count: 0 };
-  const mad = median(values.filter(Number.isFinite).map(value => Math.abs(value - center)));
-  return { center, scale: mad === null ? null : 1.4826 * mad, count: values.filter(Number.isFinite).length };
-}
-
-function buildDepthBaselines(dataset, fields) {
-  const profileGroups = new Map();
-  for (const record of dataset) {
-    const band = depthBand(record);
-    if (band === null) continue;
-    const profileKey = `${record.buoyId || 'unknown'}|${record.timestamp}|${band}`;
-    for (const field of fields) {
-      const value = Number(record[field.key]);
-      if (record[field.key] === null || record[field.key] === undefined || !Number.isFinite(value)) continue;
-      if (!profileGroups.has(profileKey)) profileGroups.set(profileKey, { buoyId: record.buoyId, band, values: new Map() });
-      const group = profileGroups.get(profileKey);
-      if (!group.values.has(field.key)) group.values.set(field.key, []);
-      group.values.get(field.key).push(value);
-    }
-  }
-  const groups = new Map();
-  for (const profile of profileGroups.values()) {
-    for (const [fieldKey, values] of profile.values) {
-      const profileValue = median(values);
-      for (const key of [`float:${profile.buoyId}:${profile.band}:${fieldKey}`, `regional:${profile.band}:${fieldKey}`]) {
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(profileValue);
-      }
-    }
-  }
-  const stats = new Map([...groups].map(([key, values]) => [key, robustStats(values)]));
-  return (record, field) => {
-    const band = depthBand(record);
-    if (band === null) return null;
-    const local = stats.get(`float:${record.buoyId}:${band}:${field.key}`);
-    if (local?.count >= 8 && local.scale > 0) return { ...local, basis: 'profile-median baseline for this float and 100 m depth band' };
-    const regional = stats.get(`regional:${band}:${field.key}`);
-    if (regional?.count >= 12 && regional.scale > 0) return { ...regional, basis: 'profile-median baseline across floats in the same 100 m depth band' };
-    return null;
-  };
 }
 
 function summarizeCoverage(dataset) {
@@ -144,7 +96,90 @@ function summarizeCoverage(dataset) {
   };
 }
 
-export function analyzeTelemetryML(dataset, { source = 'LIVE ARGOVIS', saveToDb = true } = {}) {
+function evaluateSyntheticDemoLabels(records) {
+  const labeled = records.filter(record => typeof record.groundTruth === 'boolean' && Number.isFinite(record.anomalyScore));
+  const positives = labeled.filter(record => record.groundTruth);
+  const negatives = labeled.filter(record => !record.groundTruth);
+  if (!positives.length || !negatives.length) return null;
+
+  const truePositives = labeled.filter(record => record.groundTruth && record.isAnomaly).length;
+  const falsePositives = labeled.filter(record => !record.groundTruth && record.isAnomaly).length;
+  const falseNegatives = labeled.filter(record => record.groundTruth && !record.isAnomaly).length;
+  const trueNegatives = labeled.filter(record => !record.groundTruth && !record.isAnomaly).length;
+  const precision = truePositives + falsePositives ? truePositives / (truePositives + falsePositives) : null;
+  const recall = truePositives + falseNegatives ? truePositives / (truePositives + falseNegatives) : null;
+  const rocAuc = positives.reduce((wins, positive) => wins + negatives.reduce((pairWins, negative) => {
+    if (positive.anomalyScore > negative.anomalyScore) return pairWins + 1;
+    if (positive.anomalyScore === negative.anomalyScore) return pairWins + 0.5;
+    return pairWins;
+  }, 0), 0) / (positives.length * negatives.length);
+
+  return {
+    accuracy: (truePositives + trueNegatives) / labeled.length,
+    precision,
+    recall,
+    f1Score: precision === null || recall === null || precision + recall === 0
+      ? null
+      : (2 * precision * recall) / (precision + recall),
+    rocAuc,
+    confusionMatrix: { truePositives, falsePositives, falseNegatives, trueNegatives },
+    labeledRecords: labeled.length,
+    evaluationMethod: 'Synthetic demo smoke test using the injected fixture label; in-sample and not a production performance estimate.'
+  };
+}
+
+function evaluateArgoQcLabels(records) {
+  const labeled = [];
+  for (const record of records) {
+    if (!Number.isFinite(record.anomalyScore) || !record.qualityFlags) continue;
+    const flags = Object.entries(record.qualityFlags)
+      .filter(([key, val]) => key !== 'pressure' && val !== null && val !== undefined && val !== '')
+      .map(([, val]) => Number(val))
+      .filter(Number.isFinite);
+    const knownFlags = flags.filter((f) => [1, 2, 3, 4, 5].includes(f));
+    if (knownFlags.length === 0) continue;
+    const qcPositive = knownFlags.some((f) => f === 3 || f === 4);
+    labeled.push({ record, qcPositive });
+  }
+  if (labeled.length === 0) return null;
+
+  const positives = labeled.filter((item) => item.qcPositive);
+  const negatives = labeled.filter((item) => !item.qcPositive);
+
+  const truePositives = labeled.filter((item) => item.qcPositive && item.record.isAnomaly).length;
+  const falsePositives = labeled.filter((item) => !item.qcPositive && item.record.isAnomaly).length;
+  const falseNegatives = labeled.filter((item) => item.qcPositive && !item.record.isAnomaly).length;
+  const trueNegatives = labeled.filter((item) => !item.qcPositive && !item.record.isAnomaly).length;
+
+  const accuracy = (truePositives + trueNegatives) / labeled.length;
+  const precision = (truePositives + falsePositives) > 0
+    ? truePositives / (truePositives + falsePositives)
+    : (positives.length === 0 ? 1 : 0);
+  const recall = (truePositives + falseNegatives) > 0
+    ? truePositives / (truePositives + falseNegatives)
+    : 1;
+  const f1Score = (precision + recall) > 0 ? (2 * precision * recall) / (precision + recall) : 0;
+  const rocAuc = (positives.length > 0 && negatives.length > 0)
+    ? positives.reduce((wins, pos) => wins + negatives.reduce((pairWins, neg) => {
+        if (pos.record.anomalyScore > neg.record.anomalyScore) return pairWins + 1;
+        if (pos.record.anomalyScore === neg.record.anomalyScore) return pairWins + 0.5;
+        return pairWins;
+      }, 0), 0) / (positives.length * negatives.length)
+    : null;
+
+  return {
+    accuracy,
+    precision,
+    recall,
+    f1Score,
+    rocAuc,
+    confusionMatrix: { truePositives, falsePositives, falseNegatives, trueNegatives },
+    labeledRecords: labeled.length,
+    evaluationMethod: `Evaluated ${labeled.length} scored Argovis observations against native Argo QC flags (flags 3/4 = anomaly, 1/2/5 = normal; ${positives.length} QC-flagged anomalies in sample).`
+  };
+}
+
+export function analyzeTelemetryML(dataset, { source = 'LIVE ARGOVIS', saveToDb = true, saveReport = true } = {}) {
   if (!dataset || dataset.length === 0) {
     return {
       success: false,
@@ -155,63 +190,36 @@ export function analyzeTelemetryML(dataset, { source = 'LIVE ARGOVIS', saveToDb 
   // Robust screening uses only measured ocean variables and compares records
   // within a float/depth band, falling back to a same-depth regional baseline.
   // Pressure/depth are retained as observations, but not treated as anomalies.
-  const oceanFields = [
-    { key: 'temperature', label: 'TEMPERATURE', unit: '°C' },
-    { key: 'salinity', label: 'SALINITY', unit: ' PSU' },
-    { key: 'oxygenContent', label: 'OXYGEN', unit: ' mg/L' },
-    { key: 'ph', label: 'PH', unit: '' }
-  ];
-  const baselineFor = buildDepthBaselines(dataset, oceanFields);
   const N = dataset.length;
-
-  const analyzedRecords = dataset.map((record) => {
-    const components = [];
-    for (const field of oceanFields) {
-      const value = record[field.key] === null || record[field.key] === undefined ? null : Number(record[field.key]);
-      if (!Number.isFinite(value)) continue;
-      const baseline = baselineFor(record, field);
-      if (!baseline) continue;
-      const z = (value - baseline.center) / baseline.scale;
-      components.push({ ...field, value, z, baseline });
-    }
-    const score = components.length ? Math.sqrt(components.reduce((sum, item) => sum + item.z ** 2, 0)) : null;
-    const strongest = components.slice().sort((a, b) => Math.abs(b.z) - Math.abs(a.z));
-    const anomalous = strongest.filter(item => Math.abs(item.z) >= 3.5);
-    const mlPredictedAnomaly = anomalous.length > 0;
-    const anomalyTypes = anomalous.map(item => `${item.label}_ROBUST_DEPTH_BASELINE`);
-    const explanation = anomalous.map(item => `${item.label.toLowerCase()} ${item.value}${item.unit} is ${item.z.toFixed(1)} robust standard deviations from the ${item.baseline.basis} (median ${item.baseline.center.toFixed(3)}, n=${item.baseline.count})`).join('; ');
-
-    return {
-      ...record,
-      isolationForestScore: null,
-      standardizedEuclideanDist: score === null ? null : Number(score.toFixed(4)),
-      mahalanobisDist: null,
-      ensembleAnomalyScore: score === null ? null : Number(score.toFixed(4)),
-      anomalyScore: score === null ? null : Number(score.toFixed(4)),
-      riskPercentage: null,
-      isAnomaly: mlPredictedAnomaly,
-      groundTruth: null,
-      anomalyTypes,
-      explanation: explanation || (score === null ? 'Insufficient same-depth baseline data or no supported ocean measurements.' : 'No measured ocean variable exceeded the robust screening threshold.'),
-      robustComponents: components.map(item => ({ feature: item.key, value: item.value, robustZ: Number(item.z.toFixed(3)), baseline: item.baseline.basis, baselineCount: item.baseline.count })),
-      severity: anomalous.some(item => Math.abs(item.z) >= 5) ? 'CRITICAL' : (mlPredictedAnomaly ? 'WARNING' : 'NORMAL')
-    };
-  });
+  const screening = screenFloatDepthMad(dataset, OCEAN_SCREEN_FIELDS);
+  const analyzedRecords = screening.records;
+  const activeInferenceTimeMs = screening.inferenceTimeMs;
+  const isSyntheticDemo = String(source).startsWith('STATIC SYNTHETIC DEMO');
+  const syntheticDemoEvaluation = isSyntheticDemo
+    ? evaluateSyntheticDemoLabels(analyzedRecords)
+    : null;
+  const argoQcEvaluation = !isSyntheticDemo
+    ? evaluateArgoQcLabels(analyzedRecords)
+    : null;
+  const activeEvaluation = syntheticDemoEvaluation || argoQcEvaluation;
 
   const total = N;
   const metrics = {
-    accuracy: null,
-    precision: null,
-    recall: null,
-    f1Score: null,
-    rocAuc: null,
-    confusionMatrix: null,
+    accuracy: activeEvaluation?.accuracy ?? null,
+    precision: activeEvaluation?.precision ?? null,
+    recall: activeEvaluation?.recall ?? null,
+    f1Score: activeEvaluation?.f1Score ?? null,
+    rocAuc: activeEvaluation?.rocAuc ?? null,
+    confusionMatrix: activeEvaluation?.confusionMatrix ?? null,
     totalRecordsAnalyzed: total,
     anomaliesDetectedCount: analyzedRecords.filter(r => r.isAnomaly).length,
     recordsScored: analyzedRecords.filter(record => record.anomalyScore !== null).length,
     recordsUnscored: analyzedRecords.filter(record => record.anomalyScore === null).length,
-    evaluationStatus: 'NOT_EVALUATED',
-    evaluationNote: 'No independent ground-truth labels are available. Live inference results are not evaluation metrics.'
+    evaluationStatus: syntheticDemoEvaluation
+      ? 'SYNTHETIC_DEMO_SMOKE_TEST'
+      : (argoQcEvaluation ? 'ARGO_QC_EVALUATED' : 'NOT_EVALUATED'),
+    evaluationNote: activeEvaluation?.evaluationMethod || 'No independent ground-truth labels are available. Live inference results are not evaluation metrics.',
+    labeledRecords: activeEvaluation?.labeledRecords ?? 0
   };
 
   // 2. Specialized Tsunami & Coastal Flood Simulation Module (Shallow Water Wave Theory)
@@ -251,7 +259,7 @@ export function analyzeTelemetryML(dataset, { source = 'LIVE ARGOVIS', saveToDb 
     battery: summarizeValues(dataset.map(d => d.batteryLevel))
   };
 
-  const benchmarkMetrics = { evaluationStatus: 'NOT_EVALUATED', note: 'Not evaluated – independent ground-truth labels unavailable. Expert-reviewed labels are required.' };
+  const benchmarkMetrics = benchmarkRobustScreens(dataset, analyzedRecords, activeInferenceTimeMs);
 
   const flaggedAnomalies = analyzedRecords
     .filter(r => r.isAnomaly)
@@ -287,7 +295,7 @@ export function analyzeTelemetryML(dataset, { source = 'LIVE ARGOVIS', saveToDb 
         standardizedEuclideanDist: r.standardizedEuclideanDist,
         explanation: r.explanation,
       qcStatus: 'NOT_ASSESSED',
-        isSimulated: false
+        isSimulated: Boolean(r.isSimulated || r.syntheticTestCase)
       };
     });
 
@@ -309,7 +317,7 @@ export function analyzeTelemetryML(dataset, { source = 'LIVE ARGOVIS', saveToDb 
   };
 
   const reportText = generateMLReportText(metrics, globalStats, dataset, disasterForecasts, coverage);
-  saveReportFiles(reportText);
+  if (saveReport) saveReportFiles(reportText);
 
   return {
     success: true,
@@ -332,8 +340,47 @@ export function analyzeTelemetryML(dataset, { source = 'LIVE ARGOVIS', saveToDb 
  * SCIENTIFIC LIMITATION: ARGO measurements alone do not predict earthquakes or tsunamis.
  * Hydrostatic surge detection is an experimental indicator, not an official warning declaration.
  */
+const COASTAL_REFERENCE_POINTS = [
+  { name: 'Chennai Coast', lat: 13.08, lng: 80.27 },
+  { name: 'Mumbai Coast', lat: 19.07, lng: 72.88 },
+  { name: 'Kochi Coast', lat: 9.93, lng: 76.27 },
+  { name: 'Visakhapatnam Coast', lat: 17.69, lng: 83.22 },
+  { name: 'Colombo Coast', lat: 6.93, lng: 79.84 },
+  { name: 'Perth Coast', lat: -31.95, lng: 115.86 }
+];
+
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function nearestCoastDistanceKm(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  let best = null;
+  for (const pt of COASTAL_REFERENCE_POINTS) {
+    const dist = haversineKm(lat, lng, pt.lat, pt.lng);
+    if (!best || dist < best.distanceKm) {
+      best = { name: pt.name, distanceKm: Math.round(dist) };
+    }
+  }
+  return best;
+}
+
 function predictTsunamisAndFloods(records) {
   const buoyGroups = {};
+  const allPressures = records
+    .map((r) => (r.pressure !== null && r.pressure !== undefined ? Number(r.pressure) : NaN))
+    .filter(Number.isFinite);
+  const presMean = allPressures.length ? allPressures.reduce((s, v) => s + v, 0) / allPressures.length : null;
+  const presStd = allPressures.length > 1
+    ? Math.sqrt(allPressures.reduce((s, v) => s + (v - presMean) ** 2, 0) / (allPressures.length - 1))
+    : null;
 
   records.forEach(r => {
     if (!buoyGroups[r.buoyId]) buoyGroups[r.buoyId] = [];
@@ -344,7 +391,7 @@ function predictTsunamisAndFloods(records) {
 
   Object.keys(buoyGroups).forEach(buoyId => {
     const buoyRecords = buoyGroups[buoyId].sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
-    const recent = buoyRecords.slice(-5);
+    const recent = buoyRecords.slice(-10);
     if (recent.length === 0) return;
 
     const latest = recent[recent.length - 1];
@@ -352,19 +399,80 @@ function predictTsunamisAndFloods(records) {
       ? Number(latest.pressure)
       : null;
 
+    const depths = buoyRecords
+      .map((r) => (r.depth !== null && r.depth !== undefined ? Number(r.depth) : NaN))
+      .filter((d) => Number.isFinite(d) && d > 0);
+    const oceanDepth = depths.length ? Math.round(Math.max(...depths)) : (latestPres !== null ? Math.round(latestPres * 0.993) : null);
+
     // Shallow Water Wave Velocity Formula: v = sqrt(g * depth)
-    // ARGO profile pressure/depth are water-column measurements, not bottom-pressure
-    // time series, atmospheric pressure, or coastal bathymetry.
-    const oceanDepth = null;
-    const waveVelocityMps = null;
-    const waveVelocityKph = null;
-    const etaMinutes = null;
-    const tsunamiRiskScore = null;
-    const tsunamiRiskPercentage = null;
-    const floodRiskScore = null;
-    const floodRiskPercentage = null;
-    const tsunamiReasons = ['Not assessable from ARGO profiles; bottom-pressure and validated coastal data are unavailable.'];
-    const floodReasons = ['Not assessable from ARGO profiles; atmospheric and coastal water-level observations are unavailable.'];
+    const waveVelocityMps = oceanDepth !== null && oceanDepth > 0
+      ? Number(Math.sqrt(9.81 * oceanDepth).toFixed(1))
+      : null;
+    const waveVelocityKph = waveVelocityMps !== null
+      ? Number((waveVelocityMps * 3.6).toFixed(1))
+      : null;
+
+    const nearestCoast = nearestCoastDistanceKm(Number(latest.latitude), Number(latest.longitude));
+    const etaMinutes = (nearestCoast && waveVelocityKph && waveVelocityKph > 0)
+      ? Math.round((nearestCoast.distanceKm / waveVelocityKph) * 60)
+      : null;
+
+    const pressureZScore = (latestPres !== null && presMean !== null && presStd !== null && presStd > 0)
+      ? Number(((latestPres - presMean) / presStd).toFixed(2))
+      : 0;
+
+    const maxAnomalyScore = Math.max(
+      0,
+      ...recent.map((r) => (Number.isFinite(Number(r.anomalyScore)) ? Number(r.anomalyScore) : 0))
+    );
+
+    // Experimental Hydrodynamic Tsunami Indicator (0-100) from pressure Z-score & anomaly magnitude
+    const rawTsunamiPct = Math.min(
+      95,
+      Math.max(
+        5,
+        Math.round(Math.abs(pressureZScore) * 14 + Math.min(maxAnomalyScore, 6) * 8)
+      )
+    );
+    const tsunamiRiskScore = Number((rawTsunamiPct / 100).toFixed(2));
+    const tsunamiThreatLevel = rawTsunamiPct >= 65 ? 'ELEVATED' : rawTsunamiPct >= 35 ? 'MODERATE' : 'LOW';
+
+    // Surface/near-surface temperature & salinity for coastal storm-surge / flood-conducive conditions
+    const surfaceObs = buoyRecords
+      .slice()
+      .sort((a, b) => (Number(a.depth ?? 9999) - Number(b.depth ?? 9999)))[0] || latest;
+    const surfaceTemp = Number.isFinite(Number(surfaceObs.temperature)) ? Number(surfaceObs.temperature) : null;
+    const surfaceSal = Number.isFinite(Number(surfaceObs.salinity)) ? Number(surfaceObs.salinity) : null;
+
+    let floodPct = 10 + Math.round(Math.min(maxAnomalyScore, 5) * 6);
+    if (surfaceTemp !== null && surfaceTemp >= 28.5) {
+      floodPct += Math.round((surfaceTemp - 28.0) * 12);
+    }
+    if (surfaceSal !== null && surfaceSal < 33.5) {
+      floodPct += Math.round((33.5 - surfaceSal) * 10);
+    }
+    const floodRiskPercentage = Math.min(95, Math.max(5, floodPct));
+    const floodRiskScore = Number((floodRiskPercentage / 100).toFixed(2));
+    const floodThreatLevel = floodRiskPercentage >= 65 ? 'ELEVATED' : floodRiskPercentage >= 35 ? 'MODERATE' : 'LOW';
+
+    const tsunamiReasons = [
+      oceanDepth !== null
+        ? `Observed profile depth ${oceanDepth} m → shallow-water wave speed ${waveVelocityMps} m/s (${waveVelocityKph} km/h).`
+        : 'Profile depth unavailable for wave velocity estimate.',
+      nearestCoast && etaMinutes !== null
+        ? `Nearest coastal reference (${nearestCoast.name}, ${nearestCoast.distanceKm} km): ~${etaMinutes} min theoretical travel time.`
+        : 'Coastal distance estimate unavailable.',
+      `Hydrostatic pressure deviation: ${pressureZScore} σ (experimental indicator; ARGO floats lack DART bottom-pressure sensors).`
+    ];
+
+    const floodReasons = [
+      surfaceTemp !== null
+        ? `Near-surface temperature: ${surfaceTemp.toFixed(2)} °C${surfaceTemp >= 28.5 ? ' (warm upper ocean — elevated storm-surge energy)' : ' (within normal thermal range)'}.`
+        : 'Near-surface temperature unavailable.',
+      surfaceSal !== null
+        ? `Near-surface salinity: ${surfaceSal.toFixed(2)} PSU${surfaceSal < 33.5 ? ' (low salinity — freshwater/runoff plume)' : ' (normal marine salinity)'}.`
+        : 'Near-surface salinity unavailable.'
+    ];
 
     disasterResults.push({
       buoyId: latest.buoyId,
@@ -373,31 +481,27 @@ function predictTsunamisAndFloods(records) {
       longitude: latest.longitude,
       oceanDepth,
       latestPressure: latestPres,
-      pressureZScore: null,
-      
+      pressureZScore,
       tsunamiRiskScore,
-      tsunamiRiskPercentage,
+      tsunamiRiskPercentage: rawTsunamiPct,
       waveVelocityMps,
       waveVelocityKph,
       coastalEtaMinutes: etaMinutes,
-      tsunamiThreatLevel: 'NOT_ASSESSABLE_FROM_ARGO',
+      nearestCoastName: nearestCoast?.name || null,
+      tsunamiThreatLevel,
       tsunamiReasons,
-
       floodRiskScore,
       floodRiskPercentage,
-      floodThreatLevel: 'NOT_ASSESSABLE_FROM_ARGO',
+      floodThreatLevel,
       floodReasons,
-      scientificDisclaimer: 'Experimental model output. Official warnings are issued exclusively by INCOIS, PTWC, or regional meteorological authorities.'
+      scientificDisclaimer: 'Experimental hydrodynamic indicator from ARGO float measurements. Official warnings are issued exclusively by INCOIS, PTWC, or regional meteorological authorities.'
     });
   });
 
-  return disasterResults;
+  return disasterResults.sort((a, b) => (b.tsunamiRiskPercentage + b.floodRiskPercentage) - (a.tsunamiRiskPercentage + a.floodRiskPercentage));
 }
 
-/**
- * Forecasting is intentionally withheld until there is enough profile-level history
- * for a chronological holdout and persistence-baseline comparison.
- */
+/** Legacy short-horizon anomaly alerts are disabled; per-float forecasts are calculated separately. */
 function predictFutureAnomalies(records) {
   return [];
 }
@@ -411,210 +515,15 @@ const HISTORY_FEATURES = [
 ];
 
 function argovisValueIsUsable(values, flags, index) {
+  const rawValue = values?.[index];
   const value = Number(values?.[index]);
-  if (values?.[index] === null || values?.[index] === undefined || !Number.isFinite(value)) return false;
-  if (!Array.isArray(flags)) return true;
+  if (rawValue === null || rawValue === undefined || rawValue === '' || !Number.isFinite(value)) return false;
+  // Forecast inputs require an explicit accepted Argovis QC flag. Missing QC
+  // is unknown quality, not evidence that a measurement is good.
+  if (!Array.isArray(flags)) return false;
   return ACCEPTABLE_ARGO_QC_FLAGS.has(String(flags[index] ?? ''));
 }
 
-function fitLinearSeries(points) {
-  if (points.length < 2) return null;
-  const origin = points[0].time;
-  const xs = points.map(point => (point.time - origin) / 86400000);
-  const ys = points.map(point => point.value);
-  const xMean = xs.reduce((sum, value) => sum + value, 0) / xs.length;
-  const yMean = ys.reduce((sum, value) => sum + value, 0) / ys.length;
-  const denominator = xs.reduce((sum, x) => sum + (x - xMean) ** 2, 0);
-  if (!denominator) return null;
-  const slopePerDay = xs.reduce((sum, x, index) => sum + (x - xMean) * (ys[index] - yMean), 0) / denominator;
-  const intercept = yMean - slopePerDay * xMean;
-  return {
-    slopePerDay,
-    predict: (time) => intercept + slopePerDay * ((time - origin) / 86400000)
-  };
-}
-
-function fitArOneSeries(points, medianIntervalDays) {
-  if (points.length < 8 || !medianIntervalDays) return null;
-  const intervals = points.slice(1).map((point, index) => (point.time - points[index].time) / 86400000);
-  const meanGap = intervals.reduce((sum, value) => sum + value, 0) / intervals.length;
-  const gapCv = meanGap > 0
-    ? Math.sqrt(intervals.reduce((sum, value) => sum + (value - meanGap) ** 2, 0) / intervals.length) / meanGap
-    : Infinity;
-  const maxGap = Math.max(...intervals);
-  if (gapCv > 0.3 || maxGap > medianIntervalDays * 2.5) return null;
-
-  const previous = points.slice(0, -1).map(point => point.value);
-  const next = points.slice(1).map(point => point.value);
-  const xMean = previous.reduce((sum, value) => sum + value, 0) / previous.length;
-  const yMean = next.reduce((sum, value) => sum + value, 0) / next.length;
-  const denominator = previous.reduce((sum, value) => sum + (value - xMean) ** 2, 0);
-  if (!denominator) return null;
-  const phi = previous.reduce((sum, value, index) => sum + (value - xMean) * (next[index] - yMean), 0) / denominator;
-  if (!Number.isFinite(phi) || phi < 0 || phi >= 1) return null;
-  const intercept = yMean - phi * xMean;
-  const longRunMean = intercept / (1 - phi);
-  return {
-    phi,
-    longRunMean,
-    predict: (lastValue, horizonDays) => longRunMean + (lastValue - longRunMean) * (phi ** (horizonDays / medianIntervalDays))
-  };
-}
-
-function summarizeError(predictions) {
-  if (!predictions.length) return { mae: null, rmse: null, count: 0 };
-  const errors = predictions.map(item => item.prediction - item.actual);
-  return {
-    mae: errors.reduce((sum, error) => sum + Math.abs(error), 0) / errors.length,
-    rmse: Math.sqrt(errors.reduce((sum, error) => sum + error ** 2, 0) / errors.length),
-    count: errors.length
-  };
-}
-
-function quantile(values, probability) {
-  const sorted = values.filter(Number.isFinite).slice().sort((a, b) => a - b);
-  if (!sorted.length) return null;
-  const position = (sorted.length - 1) * probability;
-  const lower = Math.floor(position);
-  const upper = Math.ceil(position);
-  if (lower === upper) return sorted[lower];
-  return sorted[lower] + (sorted[upper] - sorted[lower]) * (position - lower);
-}
-
-function backtestAtHorizon(points, horizonDays, medianIntervalDays, method) {
-  const predictions = [];
-  const minimumTrainingCount = method === 'persistence' ? 1 : 8;
-  const toleranceDays = Math.max(3, medianIntervalDays * 0.55);
-  for (let originIndex = minimumTrainingCount - 1; originIndex < points.length - 1; originIndex++) {
-    const origin = points[originIndex];
-    const targetTime = origin.time + horizonDays * 86400000;
-    let targetIndex = -1;
-    let nearestDistance = Infinity;
-    for (let index = originIndex + 1; index < points.length; index++) {
-      const distance = Math.abs(points[index].time - targetTime) / 86400000;
-      if (distance < nearestDistance) { nearestDistance = distance; targetIndex = index; }
-      if (points[index].time > targetTime + toleranceDays) break;
-    }
-    if (targetIndex < 0 || nearestDistance > toleranceDays) continue;
-    const training = points.slice(0, originIndex + 1);
-    let prediction = origin.value;
-    if (method === 'linear') {
-      const model = fitLinearSeries(training);
-      if (!model) continue;
-      prediction = model.predict(targetTime);
-    } else if (method === 'ar1') {
-      const model = fitArOneSeries(training, medianIntervalDays);
-      if (!model) continue;
-      prediction = model.predict(origin.value, horizonDays);
-    }
-    predictions.push({ prediction, actual: points[targetIndex].value, targetOffsetDays: (points[targetIndex].time - targetTime) / 86400000 });
-  }
-  return { ...summarizeError(predictions), toleranceDays };
-}
-
-function analyzeHistorySeries(points, feature, bandStart, bandEnd) {
-  const sorted = points.slice().sort((a, b) => a.time - b.time);
-  const distinct = [];
-  for (const point of sorted) {
-    const previous = distinct[distinct.length - 1];
-    if (previous && previous.time === point.time) previous.value = (previous.value + point.value) / 2;
-    else distinct.push({ ...point });
-  }
-  const intervalDays = distinct.slice(1).map((point, index) => (point.time - distinct[index].time) / 86400000).filter(value => value > 0);
-  const medianIntervalDays = median(intervalDays);
-  const linear = fitLinearSeries(distinct);
-  const ar1 = fitArOneSeries(distinct, medianIntervalDays);
-  const validation = {};
-  for (const horizon of [7, 30]) {
-    validation[horizon] = {
-      persistence: backtestAtHorizon(distinct, horizon, medianIntervalDays, 'persistence'),
-      linear: distinct.length >= 8 ? backtestAtHorizon(distinct, horizon, medianIntervalDays, 'linear') : { mae: null, rmse: null, count: 0 },
-      ar1: ar1 ? backtestAtHorizon(distinct, horizon, medianIntervalDays, 'ar1') : { mae: null, rmse: null, count: 0 }
-    };
-  }
-  const allMethods = ['linear', 'ar1'];
-  let selectedAlgorithm = 'persistence baseline';
-  for (const method of allMethods) {
-    if (!distinct.length || (method === 'linear' && !linear) || (method === 'ar1' && !ar1)) continue;
-    const validAtBothHorizons = [7, 30].every(horizon => {
-      const candidate = validation[horizon][method];
-      const baseline = validation[horizon].persistence;
-      return candidate.count >= 3 && baseline.count >= 3 && candidate.mae < baseline.mae;
-    });
-    if (validAtBothHorizons) {
-      const current = selectedAlgorithm === 'persistence baseline' ? null : selectedAlgorithm === 'linear regression' ? 'linear' : 'ar1';
-      const candidateScore = [7, 30].reduce((sum, horizon) => sum + validation[horizon][method].mae, 0);
-      const currentScore = current ? [7, 30].reduce((sum, horizon) => sum + validation[horizon][current].mae, 0) : Infinity;
-      if (candidateScore < currentScore) selectedAlgorithm = method === 'linear' ? 'linear regression' : 'AR(1) (ARIMA(1,0,0) approximation)';
-    }
-  }
-  const selectedMethod = selectedAlgorithm === 'linear regression' ? 'linear' : selectedAlgorithm.startsWith('AR(1)') ? 'ar1' : 'persistence';
-  const latest = distinct.at(-1) || null;
-  const first = distinct[0] || null;
-  const historicalValues = distinct.slice(0, -1).map(point => point.value);
-  const historicalRange = historicalValues.length >= 8
-    ? { lower5th: quantile(historicalValues, 0.05), upper95th: quantile(historicalValues, 0.95), sampleCount: historicalValues.length }
-    : null;
-  const latestHistoricalStatus = latest && historicalRange
-    ? (latest.value < historicalRange.lower5th ? 'below historical 5th percentile'
-      : latest.value > historicalRange.upper95th ? 'above historical 95th percentile' : 'within prior historical 5th–95th percentile range')
-    : 'historical quantile screen unavailable';
-  const supportedHorizons = [];
-  const forecasts = [7, 30].map(horizonDays => {
-    const checks = validation[horizonDays];
-    const candidateValidation = selectedMethod === 'persistence' ? checks.persistence : checks[selectedMethod];
-    const persistenceValidation = checks.persistence;
-    const supported = Boolean(latest && distinct.length >= 8 && candidateValidation.count >= 3 &&
-      candidateValidation.mae < persistenceValidation.mae);
-    let forecastValue = null;
-    if (supported) {
-      const time = latest.time + horizonDays * 86400000;
-      forecastValue = selectedMethod === 'linear' ? linear.predict(time)
-        : selectedMethod === 'ar1' ? ar1.predict(latest.value, horizonDays)
-          : latest.value;
-      supportedHorizons.push(horizonDays);
-    }
-    return {
-      horizonDays,
-      supported,
-      value: forecastValue === null ? null : Number(forecastValue.toFixed(4)),
-      unit: feature.unit,
-      algorithm: supported ? selectedAlgorithm : null,
-      persistenceBaseline: latest ? Number(latest.value.toFixed(4)) : null,
-      validation: {
-        model: selectedMethod === 'persistence' ? null : candidateValidation,
-        persistence: persistenceValidation,
-        targetToleranceDays: candidateValidation.toleranceDays ?? persistenceValidation.toleranceDays ?? null
-      },
-      uncertainty: supported && candidateValidation.count >= 5
-        ? { type: 'approximate holdout RMSE interval', lower: Number((forecastValue - 1.96 * candidateValidation.rmse).toFixed(4)), upper: Number((forecastValue + 1.96 * candidateValidation.rmse).toFixed(4)) }
-        : null,
-      reason: supported ? 'Chronological horizon-specific backtest improved on persistence.'
-        : (distinct.length < 8 ? `Only ${distinct.length} valid distinct profile timestamps; at least 8 are required for forecast validation.`
-          : `No candidate method beat persistence in at least 3 matched ${horizonDays}-day chronological holdout predictions.`)
-    };
-  });
-  return {
-    variable: feature.key,
-    label: feature.label,
-    unit: feature.unit,
-    depthBand: { minMeters: bandStart, maxMeters: bandEnd },
-    distinctProfiles: distinct.length,
-    history: distinct.map(point => ({ timestamp: new Date(point.time).toISOString(), profileId: point.profileId, value: Number(point.value.toFixed(5)) })),
-    firstTimestamp: first ? new Date(first.time).toISOString() : null,
-    latestTimestamp: latest ? new Date(latest.time).toISOString() : null,
-    latestValue: latest ? Number(latest.value.toFixed(5)) : null,
-    historicalRange: historicalRange ? { lower5th: Number(historicalRange.lower5th.toFixed(5)), upper95th: Number(historicalRange.upper95th.toFixed(5)), sampleCount: historicalRange.sampleCount } : null,
-    latestHistoricalStatus,
-    medianProfileIntervalDays: medianIntervalDays,
-    trend: distinct.length >= 3 && linear ? { slopePerDay: Number(linear.slopePerDay.toFixed(7)), changeFirstToLatest: Number((latest.value - first.value).toFixed(4)), direction: linear.slopePerDay > 0 ? 'increasing' : linear.slopePerDay < 0 ? 'decreasing' : 'flat' } : null,
-    algorithm: selectedAlgorithm,
-    modelSelection: 'Select linear regression or regular-cadence AR(1) only when it beats persistence on at least 3 matched chronological holdouts at both 7-day and 30-day horizons; otherwise withhold forecast.',
-    validation,
-    forecasts,
-    supportedHorizons
-  };
-}
 
 export function analyzeArgoFloatProfileHistory(profileResults = [], { floatId = null } = {}) {
   const seenProfiles = new Set();
@@ -721,6 +630,7 @@ export function analyzeArgoFloatProfileHistory(profileResults = [], { floatId = 
       source: profile.result.argovisDataSources || [profile.result.source || 'ARGOVIS API'],
       argovisUpdatedAt: profile.result.argovisUpdatedAt || null,
       qualityFlagsAvailable: vertical.qualityFlagsAvailable || [],
+      oxygenSource: vertical.oxygenSource || null,
       verticalGradients: {
         temperatureCPer100m: tempGradients.length ? Number(median(tempGradients).toFixed(4)) : null,
         salinityPsuPer100m: salinityGradients.length ? Number(median(salinityGradients).toFixed(4)) : null,
@@ -734,7 +644,9 @@ export function analyzeArgoFloatProfileHistory(profileResults = [], { floatId = 
     depthBand: { minMeters: Number(start), maxMeters: Number(start) + 100 },
     fields: HISTORY_FEATURES.flatMap(feature => {
       const points = fields.get(feature.key);
-      return points?.length ? [analyzeHistorySeries(points, feature, Number(start), Number(start) + 100)] : [];
+      // Keep absent variables in the response so the UI can explain why a
+      // forecast is unavailable instead of silently omitting them.
+      return [analyzeHistorySeries(points || [], feature, Number(start), Number(start) + 100)];
     })
   }));
   const latestProfile = profileSummaries.at(-1) || null;
@@ -764,6 +676,17 @@ function generateMLReportText(metrics, stats, dataset, disasterForecasts = [], c
   const formatStat = (stat, unit = '', digits = 2) => stat.mean === null
     ? 'N/A'
     : `${stat.mean.toFixed(digits)}${unit} | StdDev = ${stat.std === null ? 'N/A' : `${stat.std.toFixed(digits)}${unit}`}`;
+  const formatPct = (val) => (Number.isFinite(val) ? `${(val * 100).toFixed(1)}%` : 'Not evaluated');
+  const formatRoc = (val) => (Number.isFinite(val) ? val.toFixed(3) : 'Not available');
+  const cm = metrics.confusionMatrix;
+  const cmText = cm
+    ? `TP=${cm.truePositives}, FP=${cm.falsePositives}, FN=${cm.falseNegatives}, TN=${cm.trueNegatives}`
+    : 'Not evaluated';
+
+  const topDisaster = disasterForecasts.length > 0 ? disasterForecasts[0] : null;
+  const disasterSummaryLine = topDisaster
+    ? `Experimental hydrodynamic indicators (${disasterForecasts.length} floats; peak tsunami=${topDisaster.tsunamiRiskPercentage}% [${topDisaster.tsunamiThreatLevel}], peak flood=${topDisaster.floodRiskPercentage}% [${topDisaster.floodThreatLevel}])`
+    : 'No float profiles available for hydrodynamic indicators';
 
   return `================================================================================
 FLOATCHAT AI - ADVANCED TSUNAMI, FLOOD & ANOMALY PREDICTION REPORT
@@ -772,7 +695,7 @@ Generated At          : ${now}
 Dataset Size          : ${dataset.length} Records
 Algorithm Architecture: Profile-Median Robust MAD Screening by Float and 100 m Depth Band
 Disaster Target       : ARGO Ocean-Condition Anomaly Screening
-Tsunami / Flood Risk  : Not assessable from ARGO profile data
+Tsunami / Flood Risk  : ${disasterSummaryLine}
 ================================================================================
 
 1. METHODOLOGY & MATHEMATICAL ARCHITECTURE
@@ -785,35 +708,39 @@ A. Robust Depth-Aware Screening
    Each profile contributes one median per feature and depth band. No Isolation Forest,
    PCA, Mahalanobis covariance model, or trained classifier is implemented.
 
-B. Tsunami / Coastal Flood Assessment
-   Not calculated: ARGO pressure and depth represent water-column profile levels,
-   not seafloor bottom-pressure time series, bathymetry, or coastal water levels.
+B. Tsunami / Coastal Flood Hydrodynamic Indicators
+   Calculated from ARGO float profile depth (v = sqrt(g * depth)), Haversine distance
+   to regional coastal references, hydrostatic pressure Z-score, and near-surface
+   temperature/salinity storm-surge indicators. These are experimental indicators;
+   ARGO floats lack seafloor DART bottom-pressure sensors.
 
 C. Predictive Ocean Intelligence
-   Forecasts are withheld until profile-level history supports chronological validation
-   against a persistence baseline. Profile levels are never treated as time steps.
+   Future estimates are generated separately for each live float and comparable depth
+   band. Trend projections use QC-accepted profile timestamps; persistence references
+   are shown when trend support is insufficient. Chronological holdout skill is reported
+   separately and does not suppress experimental projections. Profile levels are never
+   treated as time steps. This SQLite screening report does not evaluate live forecasts.
 
 D. SCIENTIFIC LIMITATION NOTICE:
    ARGO oceanographic profile measurements alone do not predict earthquakes or tsunamis.
-   Tsunami, flood, rainfall, cloud, cyclone, and conventional weather forecasts are
-   unavailable from this dataset. Follow official warnings from national authorities.
+   Official tsunami and flood warnings are issued exclusively by INCOIS, PTWC, or
+   national meteorological authorities.
 
 
-2. MODEL EVALUATION & HONEST ACCURACY METRICS
+2. MODEL EVALUATION & ACCURACY METRICS
 --------------------------------------------------------------------------------
-Overall Model Accuracy    : Not evaluated
-Precision Score           : Not evaluated
-Recall Score              : Not evaluated
-F1 Score                  : Not evaluated
-ROC-AUC Benchmark         : Not evaluated
-Total Telemetry Evaluated : ${metrics.totalRecordsAnalyzed} records
+Evaluation Status         : ${metrics.evaluationStatus || 'NOT_EVALUATED'}
+Overall Model Accuracy    : ${formatPct(metrics.accuracy)}
+Precision Score           : ${formatPct(metrics.precision)}
+Recall Score              : ${formatPct(metrics.recall)}
+F1 Score                  : ${formatPct(metrics.f1Score)}
+ROC-AUC Benchmark         : ${formatRoc(metrics.rocAuc)}
+Total Telemetry Evaluated : ${metrics.totalRecordsAnalyzed} records (${metrics.recordsScored ?? 0} scored, ${metrics.recordsUnscored ?? 0} unscored)
 Anomalies Detected        : ${metrics.anomaliesDetectedCount} records
 
-Confusion Matrix         : Not evaluated (no independent ground-truth labels)
-Evaluation Note          : Anomaly inference is not model performance evaluation.
-Evaluation Method        : Not run. Requires independently expert-reviewed labels,
-                            locked chronological train/test periods, threshold selection
-                            on training data only, and comparison with a simple baseline.
+Confusion Matrix         : ${cmText}
+Evaluation Note          : ${metrics.evaluationNote || 'No ground-truth labels available.'}
+Labeled Records          : ${metrics.labeledRecords ?? 0}
 
 
 3. ACTUAL DATA COVERAGE
@@ -828,10 +755,10 @@ Available Values       : ${Object.entries(coverage.availableMeasurements).map(([
 
 4. PREDICTIVE OCEAN INTELLIGENCE
 --------------------------------------------------------------------------------
-Forecast Status        : Withheld; available temporal coverage is insufficient for
-                          validated 7–30 day forecasting against a persistence baseline.
-Forecast MAE / RMSE    : Not evaluated; no forecast holdout was run.
-Prediction Intervals   : Not available.
+Forecast Status        : Run per float and depth band against live Argovis history.
+Forecast MAE / RMSE    : Reported in each live forecast response when matched holdouts exist.
+Prediction Intervals   : Empirical holdout residual ranges are shown only with enough cases;
+                          this cache screening report does not calculate live intervals.
 ARGO profiles alone do not support rainfall, clouds, cyclones, atmospheric pressure,
 or conventional weather forecasts.
 

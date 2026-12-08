@@ -1,10 +1,13 @@
 import { getArgovisApiKey } from './config.js';
 import { saveTelemetryRecords, listTelemetryRecords, db } from './db.js';
+import { oxygenMicromolKgToMgL, seawaterDensityKgM3, REFERENCE_SEAWATER_DENSITY_KG_M3, selectArgovisDoxySource } from './oxygenUnits.js';
 
 const ARGOVIS_BASE_URL = 'https://argovis-api.colorado.edu';
 const DISCOVERY_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const PROFILE_CACHE_TTL_MS = 60 * 60 * 1000;   // 60 minutes
 const OVERVIEW_CACHE_TTL_MS = 60 * 60 * 1000;  // 60 minutes
+const TELEMETRY_SYNC_TTL_MS = 30 * 60 * 1000;  // 30 minutes
+const TELEMETRY_SYNC_PROFILE_LIMIT = 10;
 
 // Separate in-memory caches
 const discoveryCache = new Map();
@@ -13,6 +16,11 @@ let overviewCache = {
   timestamp: 0,
   data: null
 };
+let telemetrySyncCache = {
+  timestamp: 0,
+  data: null
+};
+let telemetrySyncPromise = null;
 
 let lastApiStatus = {
   isAvailable: false,
@@ -38,6 +46,7 @@ export function parseDataInfo(dataInfo) {
   const varNames = Array.isArray(dataInfo[0]) ? dataInfo[0].map(String) : [];
   const colMap = {};
   const units = {};
+  const modes = {};
 
   varNames.forEach((name, idx) => {
     colMap[name.toLowerCase()] = idx;
@@ -48,11 +57,12 @@ export function parseDataInfo(dataInfo) {
       const varName = varNames[idx];
       if (varName && Array.isArray(meta) && meta[0]) {
         units[varName.toLowerCase()] = String(meta[0]);
+        if (meta[1] !== undefined && meta[1] !== null) modes[varName.toLowerCase()] = String(meta[1]);
       }
     });
   }
 
-  return { varNames, colMap, units };
+  return { varNames, colMap, units, modes };
 }
 
 /**
@@ -73,15 +83,18 @@ export function normalizeArgoProfile(doc) {
   const cycleNumber = doc.cycle_number !== undefined ? doc.cycle_number : (rawId.split('_')[1] || '');
   const buoyName = `Argo Float ${platformId}${cycleNumber !== '' ? ` (Cycle ${cycleNumber})` : ''}`;
 
-  const { varNames, colMap, units } = parseDataInfo(doc.data_info);
+  const { varNames, colMap, units, modes } = parseDataInfo(doc.data_info);
 
   // Find column indices.
   // Argovis uses: 'pressure', 'temperature', 'salinity', 'doxy', 'ph_in_situ_total'
-  // Adjusted variants (doxy_adjusted etc.) appear in some profiles; fall back to them if primary absent.
+  // Prefer adjusted BGC oxygen if Argovis supplies it; otherwise retain raw DOXY.
   const presIdx = colMap['pressure'] ?? colMap['pres'];
   const tempIdx = colMap['temperature'] ?? colMap['temp'];
   const psalIdx = colMap['salinity'] ?? colMap['psal'];
-  const doxyIdx = colMap['doxy'] ?? colMap['doxy_adjusted'] ?? colMap['oxygen'];
+  const doxySource = selectArgovisDoxySource(colMap, modes);
+  const doxyIdx = doxySource.index;
+  const oxygenSourceKey = doxySource.parameter;
+  const oxygenSourceMode = doxySource.mode;
   const phIdx   = colMap['ph_in_situ_total'] ?? colMap['ph_in_situ_total_adjusted'] ?? colMap['ph'];
 
   const rawData = doc.data;
@@ -93,7 +106,7 @@ export function normalizeArgoProfile(doc) {
     pressure: getQualityArray('pressure'),
     temperature: getQualityArray('temperature'),
     salinity: getQualityArray('salinity'),
-    oxygen: getQualityArray('doxy'),
+    oxygen: (oxygenSourceKey === 'doxy_adjusted' ? getQualityArray('doxy_adjusted') : null) || getQualityArray('doxy'),
     ph: getQualityArray('ph_in_situ_total')
   };
 
@@ -152,6 +165,7 @@ export function normalizeArgoProfile(doc) {
 
   const depthArr = [];
   const oxygenConvertedArr = [];
+  let oxygenReferenceDensityLevels = 0;
 
   for (let i = 0; i < numLevels; i++) {
     const p = pressureArr[i] !== null && pressureArr[i] !== undefined && !isNaN(pressureArr[i])
@@ -163,8 +177,26 @@ export function normalizeArgoProfile(doc) {
     const ox = doxyArr[i] !== null && doxyArr[i] !== undefined && !isNaN(doxyArr[i])
       ? Number(doxyArr[i])
       : null;
-    // Convert micromol/kg O2 to mg/L if present: 1 micromol/kg ~ 0.02295 mg/L
-    oxygenConvertedArr.push(ox !== null ? parseFloat((ox * 0.02295).toFixed(2)) : null);
+    if (ox === null) {
+      oxygenConvertedArr.push(null);
+    } else {
+      const oxygenUnit = String(units[oxygenSourceKey] || units.doxy || 'micromole/kg').toLowerCase().replace('µ', 'u').replace('μ', 'u');
+      if (oxygenUnit.includes('mg/l')) {
+        oxygenConvertedArr.push(ox);
+      } else if (oxygenUnit.includes('umol') || oxygenUnit.includes('micromol') || !units[oxygenSourceKey]) {
+        const temperature = tempArr[i] === null || tempArr[i] === undefined || tempArr[i] === '' ? NaN : Number(tempArr[i]);
+        const salinity = psalArr[i] === null || psalArr[i] === undefined || psalArr[i] === '' ? NaN : Number(psalArr[i]);
+        const hasHydrography = Number.isFinite(temperature) && Number.isFinite(salinity);
+        const density = hasHydrography
+          ? seawaterDensityKgM3({ temperatureC: temperature, salinityPsu: salinity, pressureDbar: p ?? 0 })
+          : REFERENCE_SEAWATER_DENSITY_KG_M3;
+        if (!hasHydrography) oxygenReferenceDensityLevels++;
+        oxygenConvertedArr.push(oxygenMicromolKgToMgL(ox, density));
+      } else {
+        // Unknown units must not be silently mislabeled as mg/L.
+        oxygenConvertedArr.push(null);
+      }
+    }
   }
 
   const hasOxygen = oxygenConvertedArr.some(v => v !== null && v !== undefined);
@@ -188,12 +220,20 @@ export function normalizeArgoProfile(doc) {
     ph: phArr,
     qualityFlags: qualityArrays,
     qualityFlagsAvailable: Object.keys(qualityArrays).filter(key => Array.isArray(qualityArrays[key])),
+    oxygenSource: {
+      parameter: oxygenSourceKey,
+      mode: oxygenSourceMode,
+      valueState: doxySource.valueState,
+      inputUnit: units[oxygenSourceKey] || units.doxy || 'micromole/kg (Argovis DOXY convention)',
+      convertedTo: 'mg/L',
+      conversion: 'oxygen µmol/kg × 31.998 mg/mmol × seawater density kg/L / 1000',
+      referenceDensityLevels: oxygenReferenceDensityLevels
+    },
     units: {
       pressure: units['pressure'] || units['pres'] || 'decibar',
       temperature: units['temperature'] || units['temp'] || 'degree_Celsius',
       salinity: units['salinity'] || units['psal'] || 'psu',
-      // Argovis stores doxy as micromole/kg; we convert to mg/L (÷ 43.568) for display
-      oxygen: 'mg/L (converted from micromole/kg)',
+      oxygen: 'mg/L (converted from Argovis DOXY with EOS-80 seawater density; 1025 kg/m³ fallback when T/S unavailable)',
       ph: 'dimensionless'
     }
   };
@@ -434,7 +474,8 @@ export async function discoverArgoProfiles({
   platform,
   id,
   limit = 200,
-  forceRefresh = false
+  forceRefresh = false,
+  allowFallback = true
 } = {}) {
   // Default to Indian Ocean bounding box if not specified: [[40,-40],[120,30]]
   const effectiveBox = box || (!center && !platform && !id ? '[[40,-40],[120,30]]' : null);
@@ -443,8 +484,9 @@ export async function discoverArgoProfiles({
   let effectiveStartDate = startDate;
   let effectiveEndDate = endDate;
   if (!effectiveStartDate && !effectiveEndDate && !platform && !id) {
-    effectiveStartDate = '2025-01-01T00:00:00Z';
-    effectiveEndDate = '2025-01-10T00:00:00Z';
+    const now = new Date();
+    effectiveStartDate = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    effectiveEndDate = now.toISOString();
   }
 
   const queryKey = JSON.stringify({
@@ -555,6 +597,21 @@ export async function discoverArgoProfiles({
     lastApiStatus.lastChecked = new Date().toISOString();
     lastApiStatus.error = err.message;
 
+    if (!allowFallback) {
+      return {
+        success: false,
+        isFallback: false,
+        source: 'argovis_unavailable',
+        error: `Argovis API unreachable (${err.message}).`,
+        count: 0,
+        uniqueFloatCount: 0,
+        profiles: [],
+        uniqueFloats: [],
+        lastChecked: lastApiStatus.lastChecked,
+        lastSuccessfulSync: lastApiStatus.lastSuccessfulSync
+      };
+    }
+
     // Build fallback from SQLite stored telemetry records
     const fallbackRecords = listTelemetryRecords(150);
     const fallbackFloatsMap = new Map();
@@ -603,7 +660,8 @@ export async function discoverArgoProfiles({
 export async function getArgoProfileById(profileId, {
   dataVars = ['all'],
   forceRefresh = false,
-  persist = true
+  persist = true,
+  allowFallback = true
 } = {}) {
   if (!profileId) {
     return { success: false, error: 'profileId is required' };
@@ -743,8 +801,16 @@ export async function getArgoProfileById(profileId, {
       };
     }
 
-    throw new Error(`Profile ${profileId} returned HTTP ${response.status}`);
+    throw new Error(`Profile ${profileId} unavailable or empty`);
   } catch (err) {
+    if (!allowFallback) {
+      return {
+        success: false,
+        isFallback: false,
+        error: `Could not retrieve profile ${profileId}: ${err.message}`
+      };
+    }
+
     // Check if we have any cached observations for this float in SQLite
     const platformId = profileId.split('_')[0];
     const localRows = listTelemetryRecords(100).filter(r => r.buoyId === `ARGO-${platformId}` || r.buoyId?.includes(platformId));
@@ -848,6 +914,78 @@ export async function getArgoProfiles({
   };
 }
 
+export async function syncRecentArgovisTelemetry({ forceRefresh = false } = {}) {
+  if (
+    !forceRefresh &&
+    telemetrySyncCache.data &&
+    Date.now() - telemetrySyncCache.timestamp < TELEMETRY_SYNC_TTL_MS
+  ) {
+    return { ...telemetrySyncCache.data, isCached: true };
+  }
+
+  if (telemetrySyncPromise) return telemetrySyncPromise;
+
+  telemetrySyncPromise = (async () => {
+    const endDate = new Date();
+    const startDate = new Date(endDate.getTime() - 30 * 24 * 60 * 60 * 1000);
+    const discovery = await discoverArgoProfiles({
+      startDate: startDate.toISOString(),
+      endDate: endDate.toISOString(),
+      limit: TELEMETRY_SYNC_PROFILE_LIMIT,
+      forceRefresh: true
+    });
+
+    if (!discovery.success || discovery.isFallback || !discovery.uniqueFloats?.length) {
+      throw new Error(discovery.error || 'Argovis returned no recent floats for the Indian Ocean region.');
+    }
+
+    const profileResults = await Promise.all(
+      discovery.uniqueFloats.slice(0, TELEMETRY_SYNC_PROFILE_LIMIT).map((float) =>
+        getArgoProfileById(float.latestProfileId, {
+          dataVars: ['all'],
+          forceRefresh: true,
+          persist: false
+        })
+      )
+    );
+    const observations = profileResults
+      .filter((profile) => profile.success && !profile.isFallback)
+      .flatMap((profile) => profile.observations || [])
+      .filter((record) =>
+        record.depth !== null &&
+        record.depth !== undefined &&
+        Number.isFinite(Number(record.depth))
+      );
+
+    if (observations.length === 0) {
+      throw new Error('Argovis returned float metadata but no live profile measurements.');
+    }
+
+    const observationsSaved = saveTelemetryRecords(observations, 'argovis', false, 'argovis');
+    const result = {
+      success: true,
+      source: 'argovis_live',
+      isCached: false,
+      profilesFetched: profileResults.filter((profile) => profile.success && !profile.isFallback).length,
+      observationsSaved,
+      lastSuccessfulSync: new Date().toISOString()
+    };
+
+    telemetrySyncCache = { timestamp: Date.now(), data: result };
+    lastApiStatus.isAvailable = true;
+    lastApiStatus.lastChecked = result.lastSuccessfulSync;
+    lastApiStatus.lastSuccessfulSync = result.lastSuccessfulSync;
+    lastApiStatus.error = null;
+    return result;
+  })();
+
+  try {
+    return await telemetrySyncPromise;
+  } finally {
+    telemetrySyncPromise = null;
+  }
+}
+
 /**
  * Returns the current status of the Argovis integration.
  * Public Argovis API is open and functional; optional API key increases quotas.
@@ -877,6 +1015,7 @@ export default {
   getArgoOverview,
   discoverArgoProfiles,
   getArgoProfileById,
+  syncRecentArgovisTelemetry,
   getArgovisStatus,
   normalizeArgoProfile,
   groupProfilesByFloat,

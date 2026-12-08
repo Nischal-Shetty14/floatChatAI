@@ -1,5 +1,6 @@
 import {
   getActiveScenario,
+  getScenarioByKey as readScenarioByKey,
   setActiveScenario,
   listScenarios,
   listShelters,
@@ -35,6 +36,10 @@ class DisasterStateStore {
 
   getAllScenarios() {
     return listScenarios();
+  }
+
+  getScenarioByKey(key) {
+    return readScenarioByKey(key);
   }
 
   getShelters() {

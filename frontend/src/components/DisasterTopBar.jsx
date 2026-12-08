@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import {
-  AlertTriangle, Wifi, WifiOff, Volume2, VolumeX, ShieldAlert
+  AlertTriangle, Wifi, WifiOff, Volume2, VolumeX, ShieldAlert, MessageSquare
 } from 'lucide-react';
 import { startEmergencySiren, stopEmergencySiren } from '../utils/audioSiren';
+import ScenarioSmsComposer from './ScenarioSmsComposer';
 
 const SEVERITY_COLORS = {
   CRITICAL:  { bg: 'var(--color-danger-bg)',  border: 'var(--color-danger-border)',  text: 'var(--color-danger)',  dot: 'var(--color-danger)' },
@@ -28,9 +29,11 @@ export default function DisasterTopBar({
   onToggleOfflineMode,
   onOpenSOS,
   activeTab,
-  setActiveTab
+  setActiveTab,
+  canSendScenarioSms = false
 }) {
   const [isSirenActive, setIsSirenActive] = useState(false);
+  const [showScenarioSms, setShowScenarioSms] = useState(false);
 
   const toggleSiren = () => {
     if (isSirenActive) {
@@ -47,6 +50,7 @@ export default function DisasterTopBar({
   const isEmergency = ['CRITICAL', 'HIGH'].includes(severity);
 
   const currentKey = allScenarios?.find(s => s.name === disasterScenario?.name)?.key || 'normal';
+  const canAlertScenario = ['CYCLONE', 'FLOOD', 'TSUNAMI', 'STORM_SURGE', 'COASTAL_FLOOD'].includes(String(disasterScenario?.type || '').toUpperCase());
 
   return (
     <div style={{
@@ -137,6 +141,8 @@ export default function DisasterTopBar({
       {/* Right — connectivity, siren, SOS */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
 
+        {canSendScenarioSms && canAlertScenario && <button type="button" className="btn-secondary" onClick={() => setShowScenarioSms(true)}><MessageSquare size={14} /> Send SMS Alert</button>}
+
         {/* Connectivity toggle */}
         <button
           onClick={onToggleOfflineMode}
@@ -193,6 +199,7 @@ export default function DisasterTopBar({
           <span>SOS</span>
         </button>
       </div>
+      {showScenarioSms && <ScenarioSmsComposer initialScenarioKey={currentKey} fixedScenario onClose={() => setShowScenarioSms(false)} />}
     </div>
   );
 }
